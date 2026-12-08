@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>织卷 Zhijuan · 一条写作请求如何完成</title>
+<style>
+:root{--paper:#fcfbf6;--panel:#fffefa;--ink:#20302d;--muted:#56645c;--rule:#ccd6cc;--green:#176048;--green-bg:#e7f1de;--amber:#80551f;--amber-bg:#f5ebd8;--mono:"Cascadia Mono",Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:"Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;line-height:1.6}button,a{font:inherit}button:focus-visible,a:focus-visible{outline:3px solid #397caa;outline-offset:4px}a{color:var(--green);text-decoration-thickness:1px;text-underline-offset:.22em}strong{font-weight:750}code,kbd{font-family:var(--mono);font-size:.9em}
+.shell{max-width:1410px;margin:auto;padding:0 42px}.nav{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-block:17px;border-bottom:1px solid var(--rule)}.mark{font-weight:800;letter-spacing:.065em}.navlinks{display:flex;gap:22px;flex-wrap:wrap}.navlinks a{color:var(--muted);font-size:.91rem;text-decoration:none}.navlinks a:hover{color:var(--green)}.intro{padding:35px 0 25px}.intro small,.section-no{letter-spacing:.13em;color:var(--green);font-weight:750}.intro h1{font-size:clamp(1.95rem,4vw,3.5rem);line-height:1.09;letter-spacing:-.05em;margin:6px 0 14px}.intro p{margin:0;max-width:700px;color:var(--muted);font-size:1.04rem}
+section{padding:38px 0 43px;border-top:1px solid var(--rule);scroll-margin-top:12px}.section-head{display:flex;align-items:end;justify-content:space-between;gap:20px;margin-bottom:19px}.section-head h2{font-size:clamp(1.72rem,3vw,2.55rem);line-height:1.2;margin:3px 0 0;letter-spacing:-.035em}.section-head p{color:var(--muted);max-width:480px;margin:0;font-size:.96rem}
+
+.demo-head{margin-bottom:18px}
+.demo-head p{max-width:630px}
+.example{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;gap:6px 16px;margin:0 0 17px;padding:12px 16px;border-left:3px solid var(--green);background:#edf2e7;border-radius:0 8px 8px 0}
+.example dt{font-size:.85rem;font-weight:750;color:var(--green)}
+.example dd{margin:0;font-size:1rem;font-weight:650}
+.scenarios{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 15px}
+.scenario,.step{cursor:pointer;color:var(--ink);background:var(--panel);border:1px solid var(--rule)}
+.scenario{padding:5px 13px;border-radius:7px;font-size:.88rem;font-weight:680}
+.scenario[aria-pressed=true]{background:var(--green);border-color:var(--green);color:#fff}
+.flow{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;list-style:none;margin:0;padding:0}
+.flow li{position:relative;min-width:0;display:flex}
+.flow li:not(:last-child)::after{content:"›";position:absolute;top:50%;right:-10px;transform:translateY(-52%);color:#6d8272;pointer-events:none}
+.step{width:100%;padding:9px 6px;border-radius:7px;font-size:.9rem;line-height:1.35;min-height:48px}
+.step[aria-pressed=true]{color:var(--green);background:var(--green-bg);border-color:var(--green);box-shadow:inset 0 -2px 0 var(--green);font-weight:730}
+.scenario:hover:not([aria-pressed=true]),.step:hover:not([aria-pressed=true]){background:#eef3e9}
+.step-panel{margin-top:13px;padding:14px 17px;border:1px solid var(--rule);background:var(--panel);border-radius:9px}
+.step-panel h3,.host-board h3,.tracked h3{margin:0;font-size:1.03rem}
+.step-panel p{margin:4px 0 0;color:var(--muted)}
+.step-panel a{display:inline-block;margin-top:7px;font-size:.88rem}
+details{margin-top:10px;color:var(--muted);font-size:.87rem}
+summary{cursor:pointer;width:fit-content;color:var(--green);font-weight:680}
+summary:focus-visible{outline:3px solid #397caa;outline-offset:4px}
+.details-copy{margin:5px 0 0;max-width:88ch}
+.host-layout{display:grid;grid-template-columns:minmax(230px,.8fr) minmax(0,1.7fr);gap:18px;align-items:start}
+.host-layout[hidden],.host-idle[hidden],.step-panel [hidden]{display:none}
+.host-board,.tracked{min-width:0;border:1px solid var(--rule);border-radius:10px;padding:15px 17px;background:var(--panel)}
+.host-board{background-color:#f8faf2;background-image:radial-gradient(#5e7e5d38 .7px,transparent .9px);background-size:15px 15px}
+.host-phases{list-style:none;display:grid;gap:12px;padding:0;margin:10px 0 0}
+.phase{position:relative;background:var(--panel);border:1px solid #a3b1a1;border-radius:6px;padding:6px 10px}
+.phase:first-child::after{content:"↓";position:absolute;left:50%;bottom:-15px;color:var(--green);font-size:.82rem;line-height:15px}
+.phase[data-active=true]{background:var(--green-bg);border-color:var(--green)}
+.phase strong,.phase span{display:block}
+.phase span{color:var(--muted);font-size:.83rem}
+.tracked header{display:flex;align-items:baseline;flex-wrap:wrap;gap:5px 12px;margin-bottom:4px}
+.tracked header p{margin:0;color:var(--muted);font-size:.83rem}
+.tracked dl{margin:0}
+.track-row{display:grid;grid-template-columns:minmax(90px,.65fr) minmax(0,1.85fr);gap:6px 12px;padding:8px 0;border-bottom:1px solid #e4e8de}
+.track-row dt{font-size:.9rem;font-weight:730}
+.track-row dd{margin:0;font-size:.88rem}
+.tracked code{display:block;color:var(--muted);overflow-wrap:anywhere}
+.host-idle{margin:0;color:var(--muted)}
+.host-idle button{border:0;padding:0;background:transparent;color:var(--green);text-decoration:underline;text-underline-offset:.22em;cursor:pointer;margin-left:.4em}
+.lanes{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:19px}.lane{padding:13px 15px;background:var(--panel);border:1px solid var(--rule);border-radius:10px 8px}.lane h3{margin:0;font-size:1rem}.lane p{color:var(--muted);font-size:.88rem;margin:3px 0 0}.lane:first-child{border-left:3px solid var(--green)}.lane:nth-child(2){border-left:3px solid #ab7b39}
+.memory-layout{display:grid;grid-template-columns:minmax(0,1.26fr) minmax(0,1fr);gap:18px;align-items:start}.memory-card{min-width:0;border:1px solid var(--rule);border-radius:10px;background:var(--panel);padding:13px 15px}.memory-card h3{margin:0}.meta{font-size:.82rem;color:var(--muted);margin:0 0 8px}.tabbar{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.tab{cursor:pointer;border:1px solid var(--rule);border-radius:5px;background:var(--panel);color:var(--ink);font-size:.79rem;padding:4px 9px;overflow-wrap:anywhere;text-align:left}.tab[aria-pressed=true]{background:var(--green-bg);border-color:var(--green);color:var(--green);font-weight:700}.graph{display:flex;align-items:center;justify-content:space-between;gap:6px;overflow-x:auto;margin:12px 0 7px;padding:13px 9px;background-color:#f8faf2;background-image:radial-gradient(#5e7e5d36 .7px,transparent .9px);background-size:14px 14px;border-radius:7px}
+.graph-choice{cursor:pointer;border:1.5px solid #738b76;color:var(--ink);background:var(--panel);min-width:76px;padding:4px 6px;line-height:1.3;overflow-wrap:normal}.graph-choice strong,.graph-choice small{display:block;white-space:nowrap}.graph-choice small{font-size:.72rem;color:var(--muted)}.graph-node{border-radius:47% 48% 48% 47%;padding:8px;min-width:84px;min-height:50px}.graph-rel{font-family:var(--mono);padding:2px 2px;border:0;border-bottom:1px solid #6e8b78;background:transparent;border-radius:0;min-width:auto;white-space:nowrap;font-size:.66rem}.graph-choice[aria-pressed=true]{background:var(--green-bg);border-color:var(--green);color:var(--green)}.graph-rel::after{content:" →";color:var(--green)}pre{background:#f2f4eb;border:1px solid #dbe1d6;color:#263d33;border-radius:6px;margin:6px 0 0;padding:9px 11px;max-height:214px;overflow:auto;font:.77rem/1.52 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}.proof{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 1px}.proof span{border:1px solid #dacfb9;border-radius:5px;padding:3px 7px;background:var(--amber-bg);color:var(--amber);font-size:.77rem}.proof .yes{border-color:#b8ceb4;background:var(--green-bg);color:var(--green);font-weight:700}.divider{border-top:1px solid var(--rule);padding-top:10px;margin:12px 0 0}.source-line{font-size:.85rem;color:var(--muted);margin:14px 0 0}
+footer{padding:19px 0 36px;color:var(--muted);font-size:.84rem}
+@media(max-width:1010px){.shell{padding:0 24px}.graph{justify-content:flex-start}.host-layout{gap:13px}.memory-layout{gap:12px}}
+@media(max-width:780px){.host-layout,.memory-layout,.lanes{grid-template-columns:1fr}.flow{grid-template-columns:repeat(3,minmax(0,1fr))}.flow li:nth-child(3n)::after{content:none}.section-head{display:block}.section-head p{margin-top:8px}.nav{align-items:start}.navlinks{gap:10px}.navlinks a{font-size:.83rem}.shell{padding:0 16px}.intro{padding:32px 0 24px}.graph{gap:10px}.step{min-height:44px}.host-layout{gap:9px}.example{gap:2px 10px}.track-row{grid-template-columns:minmax(72px,.65fr) minmax(0,1.85fr)}}
+</style>
+</head>
+<body><div class="shell">
+<nav class="nav" aria-label="展示导航"><span class="mark">织卷 ZHIJUAN</span><div class="navlinks"><a href="#runtime">Agent 运行时</a><a href="#host">持久化执行</a><a href="#memory">长期记忆</a></div></nav>
+
+<header class="intro">
+  <h1>一条写作请求，在织卷里如何完成</h1>
+  <p>沿着一次作者请求，看看 Agent 如何调用工具和协作，以及执行引擎如何派发任务、批准后续跑和从中断中恢复。</p>
+</header>
+
+<section id="runtime" aria-labelledby="runtime-title">
+  <div class="section-head demo-head">
+    <div><h2 id="runtime-title">Agent 运行时</h2></div>
+    <p>切换情景，再点步骤查看此时发生了什么。</p>
+  </div>
+  <dl class="example"><dt>作者请求</dt><dd id="example-request">查一下沈砚在前文里的设定，再起草下一章。</dd></dl>
+  <div class="scenarios" role="group" aria-label="执行情景">
+    <button class="scenario" type="button" data-scenario="normal" aria-pressed="true">正常执行</button>
+    <button class="scenario" type="button" data-scenario="approval" aria-pressed="false">等待批准</button>
+    <button class="scenario" type="button" data-scenario="loss" aria-pressed="false">进程失联</button>
+  </div>
+  <ol id="runtime-flow" class="flow" aria-label="请求处理步骤"></ol>
+  <article class="step-panel" aria-labelledby="step-title">
+    <div aria-live="polite" aria-atomic="true">
+      <h3 id="step-title"></h3>
+      <p id="step-copy"></p>
+    </div>
+    <details id="step-details">
+      <summary id="step-detail-title">执行细节</summary>
+      <p id="step-detail-copy" class="details-copy"></p>
+    </details>
+    <a id="step-host-link" href="#host">查看此时执行引擎在做什么 ↓</a>
+  </article>
+</section>
+
+<section id="host" aria-labelledby="host-title">
+  <div class="section-head demo-head">
+    <div><h2 id="host-title">持久化执行引擎</h2></div>
+    <p>引擎保存任务状态，管理执行进程。每轮先清理和回收旧执行，再按预算派发已经就绪的任务。</p>
+  </div>
+  <div class="host-layout" id="host-layout">
+    <div class="host-board">
+      <h3>引擎每轮做什么</h3>
+      <ol class="host-phases">
+        <li class="phase" id="phase-reap"><strong>清扫回收</strong><span>确认旧进程组已退出，释放执行位置。</span></li>
+        <li class="phase" id="phase-dispatch"><strong>按预算派发</strong><span>认领就绪任务并启动执行进程。</span></li>
+      </ol>
+    </div>
+    <article class="tracked" aria-labelledby="tracked-task">
+      <div aria-live="polite" aria-atomic="true">
+        <header><h3 id="tracked-task"></h3><p id="tracked-note"></p></header>
+        <dl>
+          <div class="track-row"><dt>任务</dt><dd id="track-run"></dd></div>
+          <div class="track-row"><dt>执行尝试</dt><dd id="track-attempt"></dd></div>
+          <div class="track-row"><dt>进程组</dt><dd id="track-group"></dd></div>
+        </dl>
+      </div>
+      <details id="host-details">
+        <summary>查看状态细节</summary>
+        <div class="details-copy">
+          <code id="state-run"></code>
+          <code id="state-attempt"></code>
+          <code id="state-group"></code>
+        </div>
+      </details>
+    </article>
+  </div>
+  <p class="host-idle" id="host-idle" hidden>当前步骤由 Agent 处理。<button type="button" id="show-host-step">查看本情景的调度步骤</button></p>
+  <noscript><p>启用 JavaScript 后可切换步骤和查看状态。</p></noscript>
+</section>
+
+<section id="memory" aria-labelledby="memory-title">
+<div class="section-head"><div><span class="section-no">长期记忆</span><h2 id="memory-title">两条写入路径，两种存储</h2></div><p>下面的关系属性与 Markdown 文件，均来自一次独立演示写入后的读回。</p></div>
+<div class="lanes">
+<div class="lane"><h3>业务写入 → Graph / Wiki</h3><p>批准章节触发 MemoryAgent 和编排器；纠错由 MemoryEdit 查证后按授权修订。作者资料走对应的 Workspace 工具。</p></div>
+<div class="lane"><h3>Dreaming → Wiki 项目记忆</h3><p>宿主调度后台 SERVICE Run，从已回复会话和 Wiki 差异提取、整理项目笔记。</p></div>
+</div>
+<div class="memory-layout">
+<div class="memory-card">
+<h3>Neo4j 实体与关系</h3>
+<p id="graph-meta" class="meta">隔离演示数据库读回</p>
+<div id="graph" class="graph" aria-label="点击节点或关系查看属性"></div>
+<div id="records" class="tabbar" aria-label="沈砚的关联存储记录"></div>
+<p class="meta" id="record-meta" aria-live="polite"></p>
+<pre id="graph-record" tabindex="0"></pre>
+<div class="divider"><strong>同一关系的双轴读回</strong><div id="proof" class="proof" aria-label="真实 Reader 检查结果"></div></div>
+</div>
+<div class="memory-card">
+<h3>Workspace / Wiki 文件</h3>
+<p class="meta">人物档案是 Markdown；项目记忆可分为索引与主题正文。</p>
+<div id="wiki-tabs" class="tabbar" aria-label="Wiki 文件"></div>
+<pre id="wiki-body" tabindex="0"></pre>
+<p class="source-line">项目笔记由同一个 Workspace Store 写入作为存储示例。左上展示的是 Dreaming 的运行路径。</p>
+<p class="source-line"><a href="graph-readback.json">查看查询与读回 JSON</a></p>
+</div>
+</div>
+<footer>演示数据由脚本通过 MemoryWriter 和 Workspace Store 写入。向量使用确定性测试替身，页面展示实际存储和读回结果。</footer>
+</section>
+</div>
+<script id="evidence" type="application/json">{
+  "novel": "zhijuan-host-demo",
+  "world": "W0",
+  "graph": {
+    "name": "Neo4j Kernel",
+    "version": "2026.05.0",
+    "edition": "enterprise"
+  },
+  "sampled_at": "2026-12-09T00:29:32+08:00",
+  "nodes": [
+    {
+      "labels": [
+        "Entity",
+        "人物",
+        "潮汐档案会"
+      ],
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "summary": "雾港邮务员，真实的档案会成员身份在第 24 章揭晓。",
+        "profile_summaries": [
+          "ch.00001\n雾港邮务员，真实的档案会成员身份在第 24 章揭晓。"
+        ],
+        "created_at": "2026-12-09T00:28:32.609201",
+        "valid_from": "",
+        "origin_world_id": "W0",
+        "profile_names": [
+          "ch.00001\n沈砚"
+        ],
+        "novel_id": "zhijuan-host-demo",
+        "type": "人物",
+        "uid": "f30def0340db4f5b986e7914ac40e838",
+        "valid_until": "",
+        "updated_at": "2026-12-08T16:28:33.369000000+00:00",
+        "name": "沈砚",
+        "story_from": 400000,
+        "embedding": {
+          "stored_array_length": 1024
+        },
+        "story_until": ""
+      }
+    },
+    {
+      "labels": [
+        "Entity",
+        "势力"
+      ],
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "summary": "在雾港保管旧卷宗的团体。",
+        "profile_summaries": [
+          "ch.00001\n在雾港保管旧卷宗的团体。"
+        ],
+        "created_at": "2026-12-09T00:28:33.844381",
+        "valid_from": "",
+        "origin_world_id": "W0",
+        "profile_names": [
+          "ch.00001\n潮汐档案会"
+        ],
+        "novel_id": "zhijuan-host-demo",
+        "type": "势力",
+        "uid": "cb62ca6010054a79b709f7b0f9fd3630",
+        "valid_until": "",
+        "updated_at": "2026-12-09T00:28:33.844381",
+        "name": "潮汐档案会",
+        "story_from": 500000,
+        "embedding": {
+          "stored_array_length": 1024
+        },
+        "story_until": ""
+      }
+    },
+    {
+      "labels": [
+        "Entity",
+        "地点"
+      ],
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "summary": "故事所在的港城。",
+        "profile_summaries": [
+          "ch.00001\n故事所在的港城。"
+        ],
+        "created_at": "2026-12-09T00:28:33.974638",
+        "valid_from": "",
+        "origin_world_id": "W0",
+        "profile_names": [
+          "ch.00001\n雾港"
+        ],
+        "novel_id": "zhijuan-host-demo",
+        "type": "地点",
+        "uid": "f0244e86b0234984be02378bc36ad15a",
+        "valid_until": "",
+        "updated_at": "2026-12-09T00:28:33.974638",
+        "name": "雾港",
+        "story_from": 100000,
+        "embedding": {
+          "stored_array_length": 1024
+        },
+        "story_until": ""
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "沈砚",
+      "target": "潮汐档案会",
+      "relation": "BELONGS_TO",
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "role": "成员",
+        "source_text": "沈砚十年前加入潮汐档案会。第 24 章才公开身份。",
+        "created_at": "2026-12-08T16:28:34.600000000+00:00",
+        "description": "沈砚十年前加入潮汐档案会。第 24 章才公开身份。",
+        "valid_from": "ch.00024",
+        "novel_id": "zhijuan-host-demo",
+        "event_uid": "",
+        "uid": "837a9bde469e45c89dd7c72cbd20200a",
+        "valid_until": "",
+        "is_valid": true,
+        "story_from": 1000000,
+        "story_until": "",
+        "inherits_event_start": false,
+        "revealed_at": [
+          "ch.00024"
+        ]
+      }
+    },
+    {
+      "source": "潮汐档案会",
+      "target": "雾港",
+      "relation": "LOCATED_IN",
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "role": "档案所在",
+        "source_text": "档案会在港城设有档案室。",
+        "created_at": "2026-12-08T16:28:34.324000000+00:00",
+        "description": "档案会在港城设有档案室。",
+        "valid_from": "ch.00001",
+        "novel_id": "zhijuan-host-demo",
+        "event_uid": "",
+        "uid": "78ef8d1d342d4668802e8d8c53cf67bf",
+        "valid_until": "",
+        "is_valid": true,
+        "story_from": 500000,
+        "story_until": "",
+        "inherits_event_start": false,
+        "revealed_at": [
+          "ch.00001"
+        ]
+      }
+    }
+  ],
+  "linked_records": [
+    {
+      "relation": "HAS_ALIAS",
+      "labels": [
+        "Alias"
+      ],
+      "stored": {
+        "uid": "11ea0a3ab84b4f2383c4e44670c45edd",
+        "valid_until": "",
+        "name": "青灯",
+        "valid_from": "ch.00001",
+        "story_from": 0,
+        "novel_id": "zhijuan-host-demo",
+        "story_until": ""
+      }
+    },
+    {
+      "relation": "HAS_ALIAS",
+      "labels": [
+        "Alias"
+      ],
+      "stored": {
+        "uid": "4e05ff293c1e441188cc3dc0d6b23eaf",
+        "valid_until": "",
+        "name": "沈砚",
+        "valid_from": "ch.00001",
+        "story_from": 0,
+        "novel_id": "zhijuan-host-demo",
+        "story_until": ""
+      }
+    },
+    {
+      "relation": "HAS_HISTORY",
+      "labels": [
+        "PropHistory"
+      ],
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "ver": 1,
+        "created_at": "2026-12-08T16:28:33.369000000+00:00",
+        "v1_end_reveal_mode": "open",
+        "novel_id": "zhijuan-host-demo",
+        "v1_end_reveal": "",
+        "v1_end_reveal_source_uid": "",
+        "active_aliases": [],
+        "entity_uid": "f30def0340db4f5b986e7914ac40e838",
+        "updated_at": "2026-12-08T16:28:33.369000000+00:00",
+        "deprecated_aliases": [],
+        "v1_uid": "4439663c36f64cc583c21493353b43c7",
+        "v1_explicit_end_rank": "",
+        "property_uid": "7a4dba82049641e8874f90fb47881da3",
+        "v1": [
+          "ch.00001",
+          "000000001400000",
+          "",
+          "zhijuan-host-demo::W0",
+          "邮务员"
+        ],
+        "v1_explicit_end_reveal": "",
+        "canonical_key": "职业"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "chapter": "ch.00023",
+      "rank": 1100000,
+      "visible": false
+    },
+    {
+      "chapter": "ch.00024",
+      "rank": 1100000,
+      "visible": true
+    },
+    {
+      "chapter": "ch.00024",
+      "rank": 900000,
+      "visible": false
+    }
+  ],
+  "wiki": [
+    {
+      "path": "settings/characters/shen-yan.md",
+      "body": "# 沈砚\n\n雾港邮务员。表面身份在第 1 章确定。\n\n档案会成员的身份在第 24 章揭晓。\n"
+    },
+    {
+      "path": "memory/memory.md",
+      "body": "---\nactive_storylines: 0\nactive_worlds: 1\ncurrent_chapter: 0\ncurrent_volume: 0\ndormant_storylines: 0\nlast_updated: ''\nnovel_title: 雾港案卷 · 织卷演示\nopen_foreshadows: 0\noverdue_foreshadows: 0\ntotal_chapters: 0\n---\n\n\u003c!-- novelagi:project-memory:start -->\n# Project memory\n\n\u003c!-- novelagi:memory-entry {\"canonical_ref\":\"workspace://zhijuan-host-demo/settings/characters/shen-yan.md\",\"entry_id\":\"archive-key\",\"kind\":\"open_thread\",\"source\":{\"chapter\":24,\"type\":\"demo_fixture\",\"workspace\":\"zhijuan-host-demo\"},\"summary\":\"第 24 章确认沈砚是潮汐档案会成员。 后续写作：在海关盘问前保留钥匙来源这条悬线。\",\"topic_path\":\"memory/topics/archive-key.md\",\"updated_at\":\"2026-12-09T00:29:32+08:00\"} -->\n- **[open_thread] archive-key** — 第 24 章确认沈砚是潮汐档案会成员。 后续写作：在海关盘问前保留钥匙来源这条悬线。 ([details](topics/archive-key.md)) — canonical: `workspace://zhijuan-host-demo/settings/characters/shen-yan.md`\n\n\u003c!-- novelagi:project-memory:end -->"
+    },
+    {
+      "path": "memory/topics/archive-key.md",
+      "body": "---\ncanonical_ref: workspace://zhijuan-host-demo/settings/characters/shen-yan.md\nentry_id: archive-key\nkind: open_thread\nsource:\n  chapter: 24\n  type: demo_fixture\n  workspace: zhijuan-host-demo\nupdated_at: '2026-12-09T00:29:32+08:00'\n---\n\n第 24 章确认沈砚是潮汐档案会成员。\n后续写作：在海关盘问前保留钥匙来源这条悬线。"
+    }
+  ],
+  "query": {
+    "entity": "MATCH (n:Entity {novel_id: $novel})\n    RETURN labels(n) AS labels, properties(n) AS stored\n    ORDER BY n.name",
+    "edge": "MATCH (a:Entity {novel_id: $novel})-[r]->(b:Entity {novel_id: $novel})\n    RETURN a.name AS source, b.name AS target, type(r) AS relation, properties(r) AS stored\n    ORDER BY type(r)"
+  },
+  "seed": "MemoryWriter + Workspace stores",
+  "protagonist": "f30def0340db4f5b986e7914ac40e838",
+  "affiliation": "837a9bde469e45c89dd7c72cbd20200a",
+  "illustration": "脚本种子与确定性测试向量"
+}
+</script>
+<script>
+
+const q = id => document.getElementById(id);
+
+const writingRequest = "查一下沈砚在前文里的设定，再起草下一章。";
+const scenarios = {
+  normal: {
+    request: writingRequest,
+    steps: ["request", "context", "tools", "delegate", "receive", "deliver"],
+    initial: "delegate"
+  },
+  approval: {
+    request: "把我确认的别名「青灯」补入沈砚的人物记忆。",
+    steps: ["request", "context", "editTask", "approval", "approved", "continueCall"],
+    initial: "approval"
+  },
+  loss: {
+    request: writingRequest,
+    steps: ["request", "context", "delegate", "lost", "recover", "deliver"],
+    initial: "lost"
+  }
+};
+
+const steps = {
+  request: {
+    label: "收到请求",
+    title: "作者的请求进入主 Agent",
+    body: "织卷保存作者消息，开启这一轮对话。持久化执行引擎接收主 Agent 的任务，由独立进程运行。",
+    host: {
+      task: "主 Agent 任务", note: "开始执行", phase: "dispatch",
+      rows: ["任务就绪后被引擎认领。", "为本次运行创建一次尝试。", "启动 Worker，并开始跟踪其进程组。"],
+      states: ["Run: READY → RUNNING", "Attempt: CLAIMED → RUNNING", "Execution Group: ALLOCATING → TRACKING"]
+    }
+  },
+  context: {
+    label: "整理上下文",
+    title: "每次问模型前，先把上下文准备好",
+    body: "主 Agent 更新当前可用的工具，从用完的一批工具之后收取信箱消息和后台结果。需要时压缩较早的历史，再把当前任务和仍相关的材料交给模型。",
+    detail: ["上下文与进度检查", "连续重复操作、待答问题迟迟未处理等信号由进度守卫检查。持续没有进展时，Runtime 可以结束当前执行并随结果保留相关证据。"]
+  },
+  tools: {
+    label: "按需找工具",
+    title: "模型按需查找工具，再发起调用",
+    body: "起初给模型看的是常用工具和查找入口。要查沈砚的设定时，再加载对应工具的说明。执行前，Runtime 检查请求参数和权限。",
+    detail: ["工具说明如何进入上下文", "主 Agent 通过 tool.search 加载所需工具说明，随后由 tool.invoke 调用。每轮还会检查包含工具说明在内的完整输入预算。"]
+  },
+  delegate: {
+    label: "委派写作",
+    title: "主 Agent 把起草工作交给写作子 Agent",
+    body: "子 Agent 拿到写作任务后独立执行。主 Agent 可以做其他可推进的工作，草稿完成后再从通知中收取结果。",
+    detail: ["子 Agent 怎样回报", "子 Agent 遇到问题可以通过信箱向主 Agent 提问。后台工具可先返回受理回执，完成后再单独通知；等待式工具的结果会回填到原调用。"],
+    host: {
+      task: "写作子 Agent 任务", note: "子任务单独派发", phase: "dispatch",
+      rows: ["引擎认领就绪的写作任务。", "为写作任务建立一次执行尝试。", "独立 Worker 就绪后，开始跟踪这一组进程。"],
+      states: ["Run: READY → RUNNING", "Attempt: CLAIMED → RUNNING", "Execution Group: ALLOCATING → TRACKING"]
+    }
+  },
+  receive: {
+    label: "收取草稿",
+    title: "子 Agent 完成后，主 Agent 在下一轮收信",
+    body: "如果主 Agent 仍在等子任务，完成通知可以唤醒它。主 Agent 在下一轮准备模型请求时收取通知，并继续处理草稿和未答问题。",
+    detail: ["主 Agent 还在等什么", "子任务仍在活动时，当前文本可以保存为进度，父任务挂起。父任务恢复后先收取结果和新到的问题，再决定是否交付最终回复。"]
+  },
+  deliver: {
+    label: "交付草稿",
+    title: "主 Agent 交付草稿，作者可以审阅",
+    body: "主 Agent 收齐必要的子任务结果、处理待答事项后，交付草稿进入审阅。作者批准章节后，由独立任务保存定稿并更新章节记忆。",
+    detail: ["草稿如何入库", "批准绑定到作者看到的那一版候选稿。入库任务处理正式章节、图谱事实与章级 Wiki，完成后界面显示入库结果。"]
+  },
+  editTask: {
+    label: "委派记忆修订",
+    title: "主 Agent 把修订交给记忆编辑 Agent",
+    body: "记忆编辑 Agent 查证原有记录和人物身份，确定要执行的写入。这个示例里的权限模式要求作者确认这次修改。",
+    host: {
+      task: "记忆编辑子 Agent 任务", note: "子任务单独派发", phase: "dispatch",
+      rows: ["引擎认领就绪的记忆编辑任务。", "为修订任务建立一次执行尝试。", "独立 Worker 就绪后，开始跟踪这一组进程。"],
+      states: ["Run: READY → RUNNING", "Attempt: CLAIMED → RUNNING", "Execution Group: ALLOCATING → TRACKING"]
+    }
+  },
+  approval: {
+    label: "等待作者批准",
+    title: "需要权限的写入先暂停",
+    body: "Runtime 保存原来的工具调用和执行位置，把选择交给作者。等待期间，旧执行可以退出并由引擎回收。",
+    detail: ["系统保存了什么", "等待项绑定当前任务和原工具调用，检查点保存原调用以及尚未处理的工作。"],
+    host: {
+      task: "记忆编辑子 Agent 任务", note: "等待作者决定", phase: "reap",
+      rows: ["任务保留在等待状态。", "本次尝试先封存，回收完成后收尾。", "确认旧进程组已退出后回收。"],
+      states: ["Run: RUNNING → WAITING", "Attempt: RUNNING → SEALED → FINALIZED", "Execution Group: TRACKING → REAPED"]
+    }
+  },
+  approved: {
+    label: "批准后就绪",
+    title: "批准已记录，原任务重新就绪",
+    body: "作者批准后，系统结算等待条件。旧执行也已回收时，同一任务重新就绪，等引擎按预算派发。",
+    host: {
+      task: "记忆编辑子 Agent 任务", note: "可参加下一轮派发", phase: "reap",
+      rows: ["批准已结算，旧执行位置已释放。原任务回到就绪。", "旧尝试已收尾。", "旧进程组已回收。"],
+      states: ["Run: WAITING → READY", "Attempt: FINALIZED（旧）", "Execution Group: REAPED（旧）"]
+    }
+  },
+  continueCall: {
+    label: "接续原调用",
+    title: "新的执行进程继续原来的工具调用",
+    body: "引擎派发同一任务。Runtime 恢复原工具调用和参数，匹配并消费这次批准的一次性授权，再执行写入、交回结果。",
+    host: {
+      task: "记忆编辑子 Agent 任务", note: "同一任务续跑", phase: "dispatch",
+      rows: ["引擎认领原任务，继续先前的工作。", "为原任务创建一次新的执行尝试。", "新 Worker 启动后，开始跟踪新进程组。"],
+      states: ["Run: READY → RUNNING（同一 Run）", "Attempt: CLAIMED → RUNNING（新）", "Execution Group: ALLOCATING → TRACKING（新）"]
+    }
+  },
+  lost: {
+    label: "发现进程失联",
+    title: "写作进程意外退出，引擎先回收旧执行",
+    body: "这个例子里，写作任务符合恢复条件。引擎确认旧进程组已退出，完成回收；任务满足恢复和准入条件后可以重新就绪。",
+    detail: ["如果写入可能已经发生", "Runtime 会带回效果未知的结果和核验线索。需要正式对账时，系统保留待核验记录；存在未结对账的任务不会直接重新认领。"],
+    host: {
+      task: "写作子 Agent 任务", note: "清理旧执行", phase: "reap",
+      rows: ["旧执行位置释放后，符合恢复条件的原任务可重新就绪。", "引擎封存旧尝试，确认回收后将它收尾。", "确认整组进程已退出后，记录回收完成。"],
+      states: ["Run: RUNNING → READY（允许恢复时）", "Attempt: RUNNING → SEALED → FINALIZED", "Execution Group: TRACKING → REAPED"]
+    }
+  },
+  recover: {
+    label: "恢复写作",
+    title: "同一个写作任务从已保存的位置继续",
+    body: "引擎按预算派发。新进程读取最近一次已经提交的执行日志，根据保存的处理位置继续，必要时先核对上次工具调用的效果。",
+    detail: ["恢复时怎样处理外部效果", "工具可能已经动过文件但结果没有留下时，Runtime 先核查手头的记录。确有待核验事项时，会保留对账入口，等有依据后再作决定。"],
+    host: {
+      task: "写作子 Agent 任务", note: "同一任务换进程执行", phase: "dispatch",
+      rows: ["引擎再次认领原任务。", "在原任务上建立一次新的尝试。", "启动并跟踪新的执行进程组。"],
+      states: ["Run: READY → RUNNING（同一 Run）", "Attempt: CLAIMED → RUNNING（新）", "Execution Group: ALLOCATING → TRACKING（新）"]
+    }
+  }
+};
+
+const scenarioButtons = [...document.querySelectorAll("[data-scenario]")];
+const flow = q("runtime-flow");
+let scenarioKey = "normal";
+
+function showStep(key) {
+  const step = steps[key];
+  for (const button of flow.querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.step === key));
+  }
+
+  q("step-title").textContent = step.title;
+  q("step-copy").textContent = step.body;
+  const detail = q("step-details");
+  detail.hidden = !step.detail;
+  detail.open = false;
+  if (step.detail) {
+    q("step-detail-title").textContent = step.detail[0];
+    q("step-detail-copy").textContent = step.detail[1];
+  }
+
+  const host = step.host;
+  q("step-host-link").hidden = !host;
+  q("host-layout").hidden = !host;
+  q("host-idle").hidden = Boolean(host);
+  if (!host) return;
+
+  q("tracked-task").textContent = host.task;
+  q("tracked-note").textContent = host.note;
+  q("phase-reap").dataset.active = String(host.phase === "reap");
+  q("phase-dispatch").dataset.active = String(host.phase === "dispatch");
+  for (const [index, name] of ["run", "attempt", "group"].entries()) {
+    q("track-" + name).textContent = host.rows[index];
+    q("state-" + name).textContent = host.states[index];
+  }
+}
+
+function showScenario(key) {
+  scenarioKey = key;
+  const scenario = scenarios[key];
+  for (const button of scenarioButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.scenario === key));
+  }
+
+  q("example-request").textContent = scenario.request;
+  const items = scenario.steps.map(stepKey => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "step";
+    button.dataset.step = stepKey;
+    button.textContent = steps[stepKey].label;
+    button.addEventListener("click", () => showStep(stepKey));
+    item.append(button);
+    return item;
+  });
+  flow.replaceChildren(...items);
+  q("host-details").open = false;
+  showStep(scenario.initial);
+}
+
+for (const button of scenarioButtons) {
+  button.addEventListener("click", () => showScenario(button.dataset.scenario));
+}
+q("show-host-step").addEventListener("click", () => {
+  showStep(scenarios[scenarioKey].initial);
+  q("tracked-task").tabIndex = -1;
+  q("tracked-task").focus();
+});
+showScenario("normal");
+
+const data=JSON.parse(q("evidence").textContent);
+q("graph-meta").textContent="Neo4j "+data.graph.version+" · "+data.novel+" · "+data.nodes.length+" 个实体 / "+data.edges.length+" 条实体间关系";
+const graphButton=(style,name,record)=>{const b=document.createElement("button");b.type="button";b.className=style;b.textContent=name;b.setAttribute("aria-pressed","false");b.addEventListener("click",()=>{document.querySelectorAll(".graph-choice,.record-tab").forEach(x=>x.setAttribute("aria-pressed",x===b));q("record-meta").textContent=record.label;const first=["uid","name","type","world_id","story_from","revealed_at","valid_from","valid_until","story_until","role","source_text"];const entries=Object.entries(record.props).sort(([a],[b])=>(first.includes(a)?first.indexOf(a):99)-(first.includes(b)?first.indexOf(b):99));q("graph-record").textContent=JSON.stringify(Object.fromEntries(entries),null,2)});return b};
+const nodeByName=Object.fromEntries(data.nodes.map(n=>[n.stored.name,n]));
+const edgeByType=Object.fromEntries(data.edges.map(e=>[e.relation,e]));
+const affiliation=edgeByType.BELONGS_TO;
+const locationEdge=edgeByType.LOCATED_IN;
+let initial;
+for (const [i, name] of [affiliation.source,affiliation.relation,affiliation.target,locationEdge.relation,locationEdge.target].entries()){
+  if (i%2){
+    const edge=edgeByType[name];const btn=graphButton("graph-choice graph-rel",name,{label:"关系 · "+edge.source+" → "+edge.target,props:edge.stored});q("graph").append(btn);if(i===1)initial=btn;
+  } else {
+    const fact=nodeByName[name];const btn=graphButton("graph-choice graph-node",name,{label:fact.labels.map(s=>":"+s).join(" ")+" · "+name,props:fact.stored});const sub=document.createElement("small");sub.textContent=fact.stored.type;btn.append(sub);q("graph").append(btn);
+  }
+}
+for (const r of data.linked_records){
+  const b=graphButton("tab record-tab",r.relation+" · "+(r.stored.name||r.stored.canonical_key||r.labels.join(" ")),{label:r.relation+" → "+r.labels.map(s=>":"+s).join(" "),props:r.stored});q("records").append(b)
+}
+initial.click();
+for (const check of data.cases){
+  const row=document.createElement("span");row.className=check.visible?"yes":"";
+  row.textContent=check.chapter+" / "+check.rank.toLocaleString("en-US")+" · "+(check.visible?"可见":"不可见");q("proof").append(row);
+}
+for (const file of data.wiki){
+  const b=document.createElement("button");b.type="button";b.className="tab";b.textContent=file.path;b.setAttribute("aria-pressed","false");
+  b.addEventListener("click",()=>{q("wiki-tabs").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));q("wiki-body").textContent=file.body});
+  q("wiki-tabs").append(b);
+}
+q("wiki-tabs").querySelector("button").click();
+</script>
+</body></html>

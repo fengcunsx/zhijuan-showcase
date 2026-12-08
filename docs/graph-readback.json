@@ -1,0 +1,255 @@
+{
+  "novel": "zhijuan-host-demo",
+  "world": "W0",
+  "graph": {
+    "name": "Neo4j Kernel",
+    "version": "2026.05.0",
+    "edition": "enterprise"
+  },
+  "sampled_at": "2026-12-09T00:29:32+08:00",
+  "nodes": [
+    {
+      "labels": [
+        "Entity",
+        "人物",
+        "潮汐档案会"
+      ],
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "summary": "雾港邮务员，真实的档案会成员身份在第 24 章揭晓。",
+        "profile_summaries": [
+          "ch.00001\n雾港邮务员，真实的档案会成员身份在第 24 章揭晓。"
+        ],
+        "created_at": "2026-12-09T00:28:32.609201",
+        "valid_from": "",
+        "origin_world_id": "W0",
+        "profile_names": [
+          "ch.00001\n沈砚"
+        ],
+        "novel_id": "zhijuan-host-demo",
+        "type": "人物",
+        "uid": "f30def0340db4f5b986e7914ac40e838",
+        "valid_until": "",
+        "updated_at": "2026-12-08T16:28:33.369000000+00:00",
+        "name": "沈砚",
+        "story_from": 400000,
+        "embedding": {
+          "stored_array_length": 1024
+        },
+        "story_until": ""
+      }
+    },
+    {
+      "labels": [
+        "Entity",
+        "势力"
+      ],
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "summary": "在雾港保管旧卷宗的团体。",
+        "profile_summaries": [
+          "ch.00001\n在雾港保管旧卷宗的团体。"
+        ],
+        "created_at": "2026-12-09T00:28:33.844381",
+        "valid_from": "",
+        "origin_world_id": "W0",
+        "profile_names": [
+          "ch.00001\n潮汐档案会"
+        ],
+        "novel_id": "zhijuan-host-demo",
+        "type": "势力",
+        "uid": "cb62ca6010054a79b709f7b0f9fd3630",
+        "valid_until": "",
+        "updated_at": "2026-12-09T00:28:33.844381",
+        "name": "潮汐档案会",
+        "story_from": 500000,
+        "embedding": {
+          "stored_array_length": 1024
+        },
+        "story_until": ""
+      }
+    },
+    {
+      "labels": [
+        "Entity",
+        "地点"
+      ],
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "summary": "故事所在的港城。",
+        "profile_summaries": [
+          "ch.00001\n故事所在的港城。"
+        ],
+        "created_at": "2026-12-09T00:28:33.974638",
+        "valid_from": "",
+        "origin_world_id": "W0",
+        "profile_names": [
+          "ch.00001\n雾港"
+        ],
+        "novel_id": "zhijuan-host-demo",
+        "type": "地点",
+        "uid": "f0244e86b0234984be02378bc36ad15a",
+        "valid_until": "",
+        "updated_at": "2026-12-09T00:28:33.974638",
+        "name": "雾港",
+        "story_from": 100000,
+        "embedding": {
+          "stored_array_length": 1024
+        },
+        "story_until": ""
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "沈砚",
+      "target": "潮汐档案会",
+      "relation": "BELONGS_TO",
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "role": "成员",
+        "source_text": "沈砚十年前加入潮汐档案会。第 24 章才公开身份。",
+        "created_at": "2026-12-08T16:28:34.600000000+00:00",
+        "description": "沈砚十年前加入潮汐档案会。第 24 章才公开身份。",
+        "valid_from": "ch.00024",
+        "novel_id": "zhijuan-host-demo",
+        "event_uid": "",
+        "uid": "837a9bde469e45c89dd7c72cbd20200a",
+        "valid_until": "",
+        "is_valid": true,
+        "story_from": 1000000,
+        "story_until": "",
+        "inherits_event_start": false,
+        "revealed_at": [
+          "ch.00024"
+        ]
+      }
+    },
+    {
+      "source": "潮汐档案会",
+      "target": "雾港",
+      "relation": "LOCATED_IN",
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "role": "档案所在",
+        "source_text": "档案会在港城设有档案室。",
+        "created_at": "2026-12-08T16:28:34.324000000+00:00",
+        "description": "档案会在港城设有档案室。",
+        "valid_from": "ch.00001",
+        "novel_id": "zhijuan-host-demo",
+        "event_uid": "",
+        "uid": "78ef8d1d342d4668802e8d8c53cf67bf",
+        "valid_until": "",
+        "is_valid": true,
+        "story_from": 500000,
+        "story_until": "",
+        "inherits_event_start": false,
+        "revealed_at": [
+          "ch.00001"
+        ]
+      }
+    }
+  ],
+  "linked_records": [
+    {
+      "relation": "HAS_ALIAS",
+      "labels": [
+        "Alias"
+      ],
+      "stored": {
+        "uid": "11ea0a3ab84b4f2383c4e44670c45edd",
+        "valid_until": "",
+        "name": "青灯",
+        "valid_from": "ch.00001",
+        "story_from": 0,
+        "novel_id": "zhijuan-host-demo",
+        "story_until": ""
+      }
+    },
+    {
+      "relation": "HAS_ALIAS",
+      "labels": [
+        "Alias"
+      ],
+      "stored": {
+        "uid": "4e05ff293c1e441188cc3dc0d6b23eaf",
+        "valid_until": "",
+        "name": "沈砚",
+        "valid_from": "ch.00001",
+        "story_from": 0,
+        "novel_id": "zhijuan-host-demo",
+        "story_until": ""
+      }
+    },
+    {
+      "relation": "HAS_HISTORY",
+      "labels": [
+        "PropHistory"
+      ],
+      "stored": {
+        "world_id": "zhijuan-host-demo::W0",
+        "ver": 1,
+        "created_at": "2026-12-08T16:28:33.369000000+00:00",
+        "v1_end_reveal_mode": "open",
+        "novel_id": "zhijuan-host-demo",
+        "v1_end_reveal": "",
+        "v1_end_reveal_source_uid": "",
+        "active_aliases": [],
+        "entity_uid": "f30def0340db4f5b986e7914ac40e838",
+        "updated_at": "2026-12-08T16:28:33.369000000+00:00",
+        "deprecated_aliases": [],
+        "v1_uid": "4439663c36f64cc583c21493353b43c7",
+        "v1_explicit_end_rank": "",
+        "property_uid": "7a4dba82049641e8874f90fb47881da3",
+        "v1": [
+          "ch.00001",
+          "000000001400000",
+          "",
+          "zhijuan-host-demo::W0",
+          "邮务员"
+        ],
+        "v1_explicit_end_reveal": "",
+        "canonical_key": "职业"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "chapter": "ch.00023",
+      "rank": 1100000,
+      "visible": false
+    },
+    {
+      "chapter": "ch.00024",
+      "rank": 1100000,
+      "visible": true
+    },
+    {
+      "chapter": "ch.00024",
+      "rank": 900000,
+      "visible": false
+    }
+  ],
+  "wiki": [
+    {
+      "path": "settings/characters/shen-yan.md",
+      "body": "# 沈砚\n\n雾港邮务员。表面身份在第 1 章确定。\n\n档案会成员的身份在第 24 章揭晓。\n"
+    },
+    {
+      "path": "memory/memory.md",
+      "body": "---\nactive_storylines: 0\nactive_worlds: 1\ncurrent_chapter: 0\ncurrent_volume: 0\ndormant_storylines: 0\nlast_updated: ''\nnovel_title: 雾港案卷 · 织卷演示\nopen_foreshadows: 0\noverdue_foreshadows: 0\ntotal_chapters: 0\n---\n\n<!-- novelagi:project-memory:start -->\n# Project memory\n\n<!-- novelagi:memory-entry {\"canonical_ref\":\"workspace://zhijuan-host-demo/settings/characters/shen-yan.md\",\"entry_id\":\"archive-key\",\"kind\":\"open_thread\",\"source\":{\"chapter\":24,\"type\":\"demo_fixture\",\"workspace\":\"zhijuan-host-demo\"},\"summary\":\"第 24 章确认沈砚是潮汐档案会成员。 后续写作：在海关盘问前保留钥匙来源这条悬线。\",\"topic_path\":\"memory/topics/archive-key.md\",\"updated_at\":\"2026-12-09T00:29:32+08:00\"} -->\n- **[open_thread] archive-key** — 第 24 章确认沈砚是潮汐档案会成员。 后续写作：在海关盘问前保留钥匙来源这条悬线。 ([details](topics/archive-key.md)) — canonical: `workspace://zhijuan-host-demo/settings/characters/shen-yan.md`\n\n<!-- novelagi:project-memory:end -->"
+    },
+    {
+      "path": "memory/topics/archive-key.md",
+      "body": "---\ncanonical_ref: workspace://zhijuan-host-demo/settings/characters/shen-yan.md\nentry_id: archive-key\nkind: open_thread\nsource:\n  chapter: 24\n  type: demo_fixture\n  workspace: zhijuan-host-demo\nupdated_at: '2026-12-09T00:29:32+08:00'\n---\n\n第 24 章确认沈砚是潮汐档案会成员。\n后续写作：在海关盘问前保留钥匙来源这条悬线。"
+    }
+  ],
+  "query": {
+    "entity": "MATCH (n:Entity {novel_id: $novel})\n    RETURN labels(n) AS labels, properties(n) AS stored\n    ORDER BY n.name",
+    "edge": "MATCH (a:Entity {novel_id: $novel})-[r]->(b:Entity {novel_id: $novel})\n    RETURN a.name AS source, b.name AS target, type(r) AS relation, properties(r) AS stored\n    ORDER BY type(r)"
+  },
+  "seed": "MemoryWriter + Workspace stores",
+  "protagonist": "f30def0340db4f5b986e7914ac40e838",
+  "affiliation": "837a9bde469e45c89dd7c72cbd20200a",
+  "illustration": "脚本种子与确定性测试向量"
+}
