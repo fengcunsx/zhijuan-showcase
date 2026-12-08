@@ -1,0 +1,205 @@
+"""Conversational MainAgent runtime foundations."""
+
+from main_agent.builtin_tools import (
+    ArtifactBackend,
+    BuiltinDefaultMatrixEntry,
+    BuiltinToolPlatform,
+    ControlContext,
+    LoadedCapability,
+    ProgressiveToolProjection,
+    ProjectionMessage,
+    SessionControlBackend,
+    SubAgentControlBackend,
+    SubAgentControlPort,
+)
+from main_agent.acceptance import (
+    AcceptanceHarness,
+    AcceptanceReport,
+    AcceptanceSpec,
+    AcceptanceVerdict,
+    CandidateEnvelope,
+    canonical_json,
+    content_digest,
+    validate_verdict,
+)
+from main_agent.context_projection import (
+    ContextBlock,
+    ContextPlacement,
+    ContextTrust,
+    ContextVolatility,
+    ProjectedMessage,
+    SessionContextProjection,
+    SessionContextProjector,
+)
+from main_agent.agent import MAIN_AGENT_SYSTEM, MainAgent
+from main_agent.composition import create_main_agent_runtime
+from main_agent.runtime_config import MainAgentRuntimeConfig, RuntimeProviders
+from main_agent.runtime import TurnCoordinator
+from main_agent.run_human_view import (
+    HumanEffectView,
+    HumanRunView,
+    RecoveryStatusView,
+)
+from main_agent.runtime_contracts import MainAgentHost, MainRunExecutor, ServiceRunExecutor
+from main_agent.turn_result import TurnResult
+from main_agent.turn_blockers import TurnBlockers
+from main_agent.continuation_models import (
+    ExecutionRecord,
+    ExecutionState,
+    StoredSuspension,
+)
+from main_agent.persistence.continuations import AgentContinuationStore
+from main_agent.persistence.effects import ToolEffectJournal
+from main_agent.domain_services import (
+    CANONICAL_SERVICE_IDS,
+    CanonicalServiceRouter,
+    ServiceCandidate,
+)
+from main_agent.events import (
+    EventType,
+    InvalidTransition,
+    SessionEvent,
+    SessionEventDraft,
+    SessionReducer,
+)
+from main_agent.models import (
+    AcceptanceDecision,
+    AcceptanceRecord,
+    AgentRunRef,
+    ApprovalIdentity,
+    ApprovalRecord,
+    ApprovalStatus,
+    ArtifactRef,
+    GrantRecord,
+    GrantStatus,
+    MainSession,
+    MessageRecord,
+    RecoveryPlan,
+    SessionState,
+    SessionStatus,
+    TaskMode,
+    TaskRecord,
+    TaskStatus,
+    TurnRecord,
+    TurnStatus,
+)
+from main_agent.observability import AgentTraceObserver, TraceEvent, redact_payload
+from main_agent.memory_bridge import MemoryBridge, MemoryCandidatePolicy, promotion_digest
+from main_agent.memory_candidate import MEMORY_CANDIDATE_PROMPT, parse_memory_candidates
+from main_agent.memory_models import (
+    CandidateAction,
+    CandidateModality,
+    MemoryAuthority,
+    MemoryCandidate,
+    MemoryScope,
+    MemorySourceRef,
+    PromotionRequest,
+    PromotionResult,
+)
+from main_agent.memory_tools import MemoryToolLayer
+from main_agent.project_memory import ProjectMemoryProjector
+from main_agent.session_history import HistoryEvidence, SessionHistoryReader
+from main_agent.session_store import (
+    IdempotencyConflict,
+    RevisionConflict,
+    SessionNotFound,
+    SessionStore,
+)
+
+__all__ = [
+    "AcceptanceDecision",
+    "AcceptanceHarness",
+    "AcceptanceReport",
+    "AcceptanceRecord",
+    "AcceptanceSpec",
+    "AcceptanceVerdict",
+    "AgentRunRef",
+    "AgentTraceObserver",
+    "ApprovalIdentity",
+    "ApprovalRecord",
+    "ApprovalStatus",
+    "ArtifactRef",
+    "ArtifactBackend",
+    "BuiltinDefaultMatrixEntry",
+    "BuiltinToolPlatform",
+    "ContextBlock",
+    "ContextPlacement",
+    "ContextTrust",
+    "ContextVolatility",
+    "ControlContext",
+    "EventType",
+    "ExecutionRecord",
+    "ExecutionState",
+    "GrantRecord",
+    "GrantStatus",
+    "IdempotencyConflict",
+    "InvalidTransition",
+    "MainSession",
+    "MAIN_AGENT_SYSTEM",
+    "MainAgent",
+    "MainAgentRuntimeConfig",
+    "MainAgentHost",
+    "MainRunExecutor",
+    "CandidateAction",
+    "CandidateEnvelope",
+    "CANONICAL_SERVICE_IDS",
+    "CanonicalServiceRouter",
+    "CandidateModality",
+    "MEMORY_CANDIDATE_PROMPT",
+    "MemoryAuthority",
+    "MemoryBridge",
+    "MemoryCandidate",
+    "MemoryCandidatePolicy",
+    "MemoryScope",
+    "MemorySourceRef",
+    "MemoryToolLayer",
+    "MessageRecord",
+    "LoadedCapability",
+    "ProjectedMessage",
+    "ProgressiveToolProjection",
+    "ProjectMemoryProjector",
+    "PromotionRequest",
+    "PromotionResult",
+    "HistoryEvidence",
+    "SessionHistoryReader",
+    "ProjectionMessage",
+    "RecoveryPlan",
+    "RuntimeProviders",
+    "RevisionConflict",
+    "AgentContinuationStore",
+    "ToolEffectJournal",
+    "SessionContextProjection",
+    "SessionContextProjector",
+    "SessionControlBackend",
+    "SubAgentControlBackend",
+    "SubAgentControlPort",
+    "SessionEvent",
+    "SessionEventDraft",
+    "SessionNotFound",
+    "SessionReducer",
+    "SessionState",
+    "SessionStatus",
+    "ServiceCandidate",
+    "ServiceRunExecutor",
+    "SessionStore",
+    "TaskMode",
+    "StoredSuspension",
+    "TaskRecord",
+    "TaskStatus",
+    "TraceEvent",
+    "TurnRecord",
+    "TurnCoordinator",
+    "HumanEffectView",
+    "HumanRunView",
+    "RecoveryStatusView",
+    "TurnBlockers",
+    "TurnResult",
+    "TurnStatus",
+    "redact_payload",
+    "promotion_digest",
+    "parse_memory_candidates",
+    "canonical_json",
+    "content_digest",
+    "validate_verdict",
+    "create_main_agent_runtime",
+]

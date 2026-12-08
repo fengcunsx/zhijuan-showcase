@@ -2,7 +2,7 @@
 
 [Live showcase](https://fengcunsx.github.io/zhijuan-showcase/) · [Product walkthrough](#product-walkthrough) · [简体中文](README.md)
 
-**Zhijuan is a durable agent harness for long-running tasks.** Long-form fiction is its end-to-end use case for human approval, cross-process continuation, and knowledge with separate story and reveal timelines.
+**Zhijuan is a local writing workspace for long-form fiction.** Work with agents to look up story details, draft chapters, review changes, and save approved text and story memory.
 
 ## Product walkthrough
 
@@ -21,11 +21,19 @@ These screenshots come from the same run of the first chapter of the original st
 | Component | What to explore |
 | --- | --- |
 | **Durable Execution Host** | Select an operation to see how it affects Run, Attempt, and Execution Group. [Explore the Host](https://fengcunsx.github.io/zhijuan-showcase/#host) |
-| **Agent runtime** | Follow a memory correction from the model’s tool call through human approval and continuation. [Follow one ToolCall](https://fengcunsx.github.io/zhijuan-showcase/#runtime) |
+| **Agent runtime** | Follow a writing request, its background tasks, and an approval that resumes the original tool call. [Explore the agent runtime](https://fengcunsx.github.io/zhijuan-showcase/#runtime) |
 | **Persistent memory** | Inspect entity and relationship properties, compare story time with reveal chapter, and read the corresponding workspace files. [Explore Graph and Wiki](https://fengcunsx.github.io/zhijuan-showcase/#memory) |
 
 The Chinese-language interactive page uses a separate, original fixture. Records were written through the project’s MemoryWriter and Workspace Store with deterministic test embeddings, then read back from an isolated development instance. The Dreaming panel explains the background workflow and shows how a seeded note is stored. [Demo data and queries](docs/graph-readback.json)
 
-## View locally
+## Install and run
 
-This repository contains the public showcase assets. Open [docs/index.html](docs/index.html) in a browser. The page runs without an API key, Neo4j connection, or additional dependencies.
+Zhijuan runs locally as a single-user writing application. This repository contains the web interface, agent runtime, durable execution engine, and Graph and Wiki memory.
+
+- [Install from source and configure the writing application](guides/getting-started.md)
+- [Try the offline scripted interface](guides/getting-started.md#无需凭据试用)
+- [Open the interactive architecture showcase](https://fengcunsx.github.io/zhijuan-showcase/)
+
+## License
+
+Zhijuan source code is available under the [MIT License](LICENSE). Dependencies and model weights follow their respective license terms.

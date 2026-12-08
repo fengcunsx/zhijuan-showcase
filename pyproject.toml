@@ -1,0 +1,77 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zhijuan"
+version = "0.3.0a2"
+description = "Zhijuan: long-form writing agents with temporal graph and workspace memory"
+requires-python = ">=3.11"
+dependencies = [
+  "neo4j>=5.20,<7",
+  "openai>=1.0,<3",
+  "pydantic>=2.4,<3",
+  "PyYAML>=6.0,<7",
+  "python-dotenv>=1.0,<2",
+  "python-frontmatter>=1.1,<2",
+  "dill>=0.4,<1",
+]
+
+[project.optional-dependencies]
+web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
+dev = [
+  "pytest>=8,<10",
+  "pytest-xdist>=3.6,<4",
+  "pyright>=1.1,<2",
+]
+legacy = [
+  "langchain>=0.3,<2",
+  "langchain-openai>=0.3,<2",
+  "sentence-transformers>=2.7,<6",
+  "numpy>=1.24,<3",
+]
+
+[project.scripts]
+zhijuan-embed = "graphMemory.embedding.service:main"
+zhijuan-chat = "main_agent.cli:main"
+zhijuan-web = "web_host.cli:main"
+zhijuan-eval = "evaluation.cli:main"
+novelagi-embed = "graphMemory.embedding.service:main"
+novelagi-chat = "main_agent.cli:main"
+novelagi-web = "web_host.cli:main"
+novelagi-eval = "evaluation.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["agent*", "control_plane*", "durable_control*", "evaluation*", "graphMemory*", "main_agent*", "orchestration*", "workspace*", "web_host*"]
+exclude = ["*.tests*", "reviewTest*", "reference*", "story*"]
+
+[tool.pytest.ini_options]
+addopts = "--basetemp=.pytest_tmp"
+testpaths = ["agent", "durable_control", "evaluation", "main_agent", "orchestration", "workspace", "web_host"]
+
+[tool.pyright]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+include = [
+  "durable_control",
+  "control_plane/logical_state.py",
+  "main_agent/composition.py",
+  "main_agent/main_attempt.py",
+  "main_agent/runtime_debug.py",
+  "main_agent/durable_v2",
+  "main_agent/handler_cores",
+  "main_agent/persistence/retirement_audit.py",
+  "main_agent/persistence/session_events.py",
+  "agent/runner.py",
+  "agent/runner_checkpoint.py",
+  "agent/runner_host.py",
+  "agent/react_agent.py",
+  "agent/chapter_window.py",
+  "agent/memory_agent.py",
+  "main_agent/agent.py",
+  "main_agent/runtime.py",
+  "main_agent/runtime_contracts.py",
+  "main_agent/turn_blockers.py",
+]
+reportMissingTypeStubs = "none"

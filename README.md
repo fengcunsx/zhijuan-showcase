@@ -6,7 +6,7 @@
 
 织卷是一个面向长篇小说的创作工作台。你可以和 Agent 对话查设定、起草章节、审阅修改，并把确认后的正文与更新的故事记忆保存下来。
 
-[在线演示](https://fengcunsx.github.io/zhijuan-showcase/) · [产品展示](#产品展示) · [织卷如何工作](#织卷如何工作) · [English](README.en.md)
+[安装与试用](#安装与试用) · [在线演示](https://fengcunsx.github.io/zhijuan-showcase/) · [产品展示](#产品展示) · [织卷如何工作](#织卷如何工作) · [English](README.en.md)
 
 </div>
 
@@ -41,6 +41,13 @@
 
 [查看长期记忆](https://fengcunsx.github.io/zhijuan-showcase/#memory)
 
----
+## 安装与试用
 
-也可以直接在浏览器打开 [本地演示页](docs/index.html)，无需 API Key 或数据库。
+织卷以本地单用户应用运行。源码包含写作台、Agent 运行时、持久化执行引擎和 Graph / Wiki 记忆。
+
+- **从源码启动写作台**，按上手指南安装 Python 与网页依赖，配置模型和本地 Neo4j。 [安装与配置](guides/getting-started.md)
+- **先试用界面**，在线演示可直接打开，本地测试宿主提供无需模型凭据的交互体验。 [无需凭据试用](guides/getting-started.md#无需凭据试用)
+
+## 许可证
+
+织卷源码采用 [MIT 许可证](LICENSE)。第三方依赖和运行时另行下载的模型按各自的许可证使用。
