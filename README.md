@@ -45,6 +45,7 @@
 
 织卷以本地单用户应用运行。源码包含写作台、Agent 运行时、持久化执行引擎和 Graph / Wiki 记忆。
 
+- **下载 Windows 试用包**，预构建网页已随包提供。解压后运行 `Start-Zhijuan.cmd`。 [Windows 下载](https://github.com/fengcunsx/zhijuan-showcase/releases)
 - **从源码启动写作台**，按上手指南安装 Python 与网页依赖，配置模型和本地 Neo4j。 [安装与配置](guides/getting-started.md)
 - **先试用界面**，在线演示可直接打开，本地测试宿主提供无需模型凭据的交互体验。 [无需凭据试用](guides/getting-started.md#无需凭据试用)
 

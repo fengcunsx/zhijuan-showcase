@@ -79,6 +79,30 @@ def build_frontend(target: Path) -> None:
     if not (web / "dist" / "index.html").is_file():
         raise RuntimeError("The frontend build did not create web/dist/index.html.")
 
+    write_frontend_notices(web, npm)
+
+
+def write_frontend_notices(web: Path, npm: str) -> None:
+    """Keep package notices with the compiled browser assets."""
+    listing = subprocess.check_output(
+        [npm, "ls", "--omit=dev", "--all", "--parseable"], cwd=web, text=True,
+    )
+    packages = sorted({Path(line) for line in listing.splitlines()} - {web.resolve()})
+    notices = ["Third-party notices for the Zhijuan web bundle"]
+    for package in packages:
+        metadata = json.loads((package / "package.json").read_text(encoding="utf-8"))
+        license_files = sorted(
+            path for path in package.iterdir()
+            if path.is_file() and path.name.lower().startswith(("license", "licence", "copying", "notice"))
+        )
+        if not license_files:
+            raise ValueError(f"Missing license text for {metadata['name']}")
+        notices.append(f"{metadata['name']} {metadata['version']}")
+        notices.extend(path.read_text(encoding="utf-8").strip() for path in license_files)
+    (web / "dist" / "THIRD-PARTY-NOTICES.txt").write_text(
+        "\n\n".join(notices) + "\n", encoding="utf-8",
+    )
+
 
 def manifest(target: Path, paths: list[Path]) -> dict:
     """Identify the Git base and hash every payload file from the staged copy."""

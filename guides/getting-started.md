@@ -15,6 +15,13 @@ npm --prefix web ci
 npm --prefix web run build
 ```
 
+如果本机的 pip 无法访问 PyPI，也可按 [uv 安装说明](https://docs.astral.sh/uv/getting-started/installation/) 安装 uv，再用下面两条命令替代创建虚拟环境和安装 Python 依赖的步骤。前端安装与构建命令照常执行。
+
+```powershell
+uv venv .venv
+uv pip install --python .venv\Scripts\python.exe -e ".[web]"
+```
+
 在 Linux 上使用 `.venv/bin/python` 替代 `.\.venv\Scripts\python.exe`。
 
 ## 配置真实写作
@@ -26,6 +33,8 @@ npm --prefix web run build
    .\.venv\Scripts\python.exe -m pip install "sentence-transformers>=2.7,<6" "numpy>=1.24,<3"
    .\.venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-m3')"
    ```
+
+   使用 uv 时，可将第一条安装命令替换为 `uv pip install --python .venv\Scripts\python.exe "sentence-transformers>=2.7,<6" "numpy>=1.24,<3"`。
 
 3. 启动写作台，打开终端输出的完整地址。在设置页选择一个新的小说工作区，填写模型 API、模型名和 Neo4j 凭据。部分内置流程使用 `deepseek-flash`，所用服务需要支持该模型。 [DeepSeek 模型文档](https://api-docs.deepseek.com/quick_start/pricing/)
 
