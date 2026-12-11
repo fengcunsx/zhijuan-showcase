@@ -16,13 +16,14 @@ from main_agent.memory_models import MemorySourceRef, PromotionRequest
 from main_agent.models import MessageRecord, SessionState
 from orchestration.journal_transaction import atomic_bytes
 from orchestration.workspace_mutation import WorkspaceMutationBusy, workspace_mutation
-from workspace.author_documents import AuthorDocumentConflict
+from workspace.author_documents import AuthorDocumentConflict, AuthorDocumentError, AuthorDocumentNotFound
 from workspace.author_files import (
     AuthorFileConflict,
     AuthorFileError,
     AuthorFileNotFound,
     AuthorFileValidationError,
 )
+from workspace.author_patch import UPDATE_FILE_HEADER, AuthorPatchError, UpdateFilePatch
 from workspace.memory_doc_store import MemoryRevisionConflict
 
 
@@ -43,7 +44,7 @@ class AuthorFiles(Protocol):
              exclude_roots: tuple[str, ...] = ()) -> list[Any]: ...
 
     def read(self, path: str, *, include_managed: bool = True,
-             exclude_roots: tuple[str, ...] = ()) -> Any: ...
+             exclude_roots: tuple[str, ...] = (), preserve_line_endings: bool = False) -> Any: ...
 
     def search(self, query: str, path: str = "", *, include_managed: bool = True,
                exclude_roots: tuple[str, ...] = (), limit: int = 300) -> Sequence[Any]: ...
@@ -52,7 +53,8 @@ class AuthorFiles(Protocol):
 
     def create(self, path: str, content: str) -> Any: ...
 
-    def edit(self, path: str, expected_revision: str, old_text: str, new_text: str) -> Any: ...
+    def edit(self, path: str, expected_revision: str, old_text: str, new_text: str,
+             *, preserve_line_endings: bool = False) -> Any: ...
 
     def move(self, path: str, destination: str, expected_revision: str) -> Any: ...
 
@@ -76,6 +78,56 @@ AUTHOR_FILE_CREATE = 'workspace.author.file.create'
 AUTHOR_FILE_EDIT = 'workspace.author.file.edit'
 AUTHOR_FILE_MOVE = 'workspace.author.file.move'
 _AUTHOR_FILE_CONTENT = {'type': 'string', 'maxLength': 512 * 1024}
+_PATCH_INPUT = {
+    'edit_ref': {'type': 'string', 'pattern': r'^v1\.[0-9a-f]{64}\.[0-9a-f]{64}$',
+                 'description': 'Copy the edit_ref returned by the matching read tool.'},
+    'patch': {'type': 'string', 'minLength': 1, 'maxLength': 512 * 1024,
+              'description': 'One Codex-style line patch using the returned patch_path.'},
+}
+_PATCH_GUIDE = (
+    f'Send edit_ref from that read and one patch envelope: *** Begin Patch, {UPDATE_FILE_HEADER}<patch_path>, '
+    'one or more @@ blocks, *** End Patch. Prefix each line with a space for context, - to remove, '
+    'or + to add. Give about three context lines on each side when available and enough to uniquely '
+    'locate each block. To append, use context at the end with *** End of File. '
+    'Return only the changed lines and their context, not the whole document. '
+)
+
+
+def _edit_schema(target: dict, text: dict) -> dict:
+    """Advertise hunk editing while keeping existing exact-body callers compatible."""
+    return {
+        'type': 'object', 'additionalProperties': False,
+        'properties': {**target, 'user_quote': _USER_QUOTE, **_PATCH_INPUT,
+                       'expected_revision': _REVISION, 'old_text': text, 'new_text': text},
+        'required': [*target, 'user_quote'],
+    }
+
+
+def _uses_hunks(arguments: Mapping[str, Any]) -> bool:
+    """Select one edit contract before authorization, rejecting mixed or partial input."""
+    hunk_fields = {'edit_ref', 'patch'}
+    body_fields = {'expected_revision', 'old_text', 'new_text'}
+    if hunk_fields & arguments.keys():
+        if not hunk_fields <= arguments.keys() or body_fields & arguments.keys():
+            raise ExecutionPolicyError('author_patch_arguments', '请同时提供 edit_ref 和 patch。')
+        return True
+    if not body_fields <= arguments.keys():
+        raise ExecutionPolicyError('author_patch_arguments', '请用读取工具返回的 edit_ref 提交补丁。')
+    return False
+
+
+def _document_patch_path(document: Mapping[str, Any]) -> str:
+    metadata = document['metadata']
+    if path := metadata.get('path'):
+        return path
+    kind, item = document['kind'], document['item_id']
+    if kind == 'outline':
+        return 'outline/outline.md'
+    if kind == 'world':
+        return 'settings/worlds.yaml'
+    if kind == 'character':
+        return f'settings/characters/{item}.md'
+    return f'settings/{item}.md'
 
 
 @dataclass(frozen=True)
@@ -110,6 +162,15 @@ class AuthorWriteReceipt:
                    content_digest([call.capability_id, dict(arguments)]))
 
 
+@dataclass(frozen=True)
+class AuthorEdit:
+    """The exact compare-and-swap input produced by the host for the storage owner."""
+
+    revision: str
+    old_text: str
+    new_text: str
+
+
 class AuthorWorkspaceTools:
     """Keep authorization, version checks and effect recovery at the host boundary."""
 
@@ -128,7 +189,7 @@ class AuthorWorkspaceTools:
         read = ToolBinding(
             'workspace.author.read',
             ToolDefinition('workspace_author_read',
-                "Read one author-owned Wiki item and its revision. Use kind='settings' with its category, "
+                "Read one author-owned Wiki item. Return edit_ref and patch_path for a line patch. Use kind='settings' with its category, "
                 "kind='character' with a stable per-character ID, kind='world' with a registered Graph world ID, "
                 "or kind='outline' with 'book' or 'volume:N'. Character profiles live under "
                 "settings/characters/<id>.md; world descriptions may live under settings/worlds/<world_id>.md "
@@ -138,15 +199,13 @@ class AuthorWorkspaceTools:
         )
         edit = self._write_binding(
             AUTHOR_DOCUMENT_WRITE, 'workspace_author_edit',
-            'Replace the editable body of one author-owned Wiki item. Read it first and send its revision '
-            'and the exact old_text returned, together with the complete replacement body as new_text. '
+            'Patch the editable body of one author-owned Wiki item. Read it first with workspace.author.read. '
+            + _PATCH_GUIDE +
             'Use kind=character for one stable per-character Markdown profile and kind=world for one Graph-world '
             'long description; do not edit worlds.yaml structural fields through this tool. '
             'Use the current user\'s exact words as evidence. '
             'This edits authorial intent. An already revealed fact goes through memory_edit_start.',
-            schema({**_DOCUMENT_TARGET, 'expected_revision': _REVISION, 'user_quote': _USER_QUOTE,
-                    'old_text': {'type': 'string', 'maxLength': 32000},
-                    'new_text': {'type': 'string', 'maxLength': 32000}}), self.edit_document,
+            _edit_schema(_DOCUMENT_TARGET, {'type': 'string', 'maxLength': 32000}), self.edit_document,
         )
         note = self._write_binding(
             AUTHOR_NOTE_WRITE, 'memory_project_remember',
@@ -178,7 +237,7 @@ class AuthorWorkspaceTools:
             AUTHOR_FILE_READ,
             ToolDefinition(
                 'workspace_author_file_read',
-                'Read one bounded UTF-8 author document and its revision. Use the revision when editing. Managed Wiki paths are read-only through ordinary file tools.',
+                'Read one bounded UTF-8 author document. Use edit_ref and patch_path to patch ordinary files. Managed Wiki paths require their typed read and write tools.',
                 {'type': 'object', 'additionalProperties': False, 'properties': {
                     'path': {'type': 'string', 'minLength': 1, 'maxLength': 512},
                     'include_managed': {'type': 'boolean'},
@@ -219,14 +278,10 @@ class AuthorWorkspaceTools:
         file_edit = self._write_binding(
             AUTHOR_FILE_EDIT,
             'workspace_author_file_edit',
-            'Replace one ordinary author document after reading it. Send its exact revision and old_text, plus the complete new_text and an exact quote from the current user message. Managed Wiki files use their typed owner instead.',
-            {'type': 'object', 'additionalProperties': False, 'properties': {
-                'path': {'type': 'string', 'minLength': 1, 'maxLength': 512},
-                'expected_revision': _REVISION,
-                'old_text': _AUTHOR_FILE_CONTENT,
-                'new_text': _AUTHOR_FILE_CONTENT,
-                'user_quote': _USER_QUOTE,
-            }, 'required': ['path', 'expected_revision', 'old_text', 'new_text', 'user_quote']},
+            'Patch one ordinary author document after reading it with workspace.author.file.read. '
+            + _PATCH_GUIDE +
+            'Give an exact quote from the current user message. Managed Wiki files use their typed owner.',
+            _edit_schema({'path': {'type': 'string', 'minLength': 1, 'maxLength': 512}}, _AUTHOR_FILE_CONTENT),
             self.edit_file,
             analyzer=self.assess_file,
         )
@@ -279,6 +334,10 @@ class AuthorWorkspaceTools:
         self._state()
         self._validate_document(kind, item_id)
         result = asdict(self.ports.documents.read(kind, item_id))
+        if not result['metadata'].get('bootstrap'):
+            path = _document_patch_path(result)
+            scope = self._edit_scope(result['kind'], result['item_id'], path)
+            result.update(edit_ref=f"v1.{scope}.{result['revision']}", patch_path=path)
         for field in ('content', 'text'):
             if field in result:
                 result[field] = self.ports.sanitize(result[field])
@@ -308,6 +367,9 @@ class AuthorWorkspaceTools:
         except AuthorFileError as error:
             raise ExecutionPolicyError('author_file_invalid', str(error)) from error
         result['text'] = self.ports.sanitize(result['text'])
+        if result['writable']:
+            scope = self._edit_scope('file', result['path'], result['path'])
+            result.update(edit_ref=f"v1.{scope}.{result['revision']}", patch_path=result['path'])
         return result
 
     def search_files(self, query: str, path: str = '', include_managed: bool = True,
@@ -328,18 +390,77 @@ class AuthorWorkspaceTools:
             'matches': [asdict(match) if hasattr(match, '__dataclass_fields__') else match for match in matches],
         }
 
+    def _edit_scope(self, owner: str, item: str, path: str) -> str:
+        return content_digest([self.ports.novel_id, self.context.session_id, owner, item, path])
+
+    def _resolve_patch(self, document: Mapping[str, Any], owner: str, item: str, path: str,
+                       edit_ref: str, patch: str) -> AuthorEdit:
+        """Validate the scoped reference and compile the patch against the live snapshot."""
+        version, _, revision = edit_ref.rpartition('.')
+        if version != f'v1.{self._edit_scope(owner, item, path)}':
+            raise ExecutionPolicyError('author_patch_wrong_owner', '编辑引用与目标不符。请用对应的读取工具重新打开该文档。')
+        if revision != document['revision']:
+            raise ExecutionPolicyError('author_workspace_revision_conflict', '内容版本已变化。请重新读取当前版本，再提交补丁。')
+        if self.ports.sanitize(patch) != patch:
+            raise ExecutionPolicyError('author_workspace_secret', '请移除内容中的凭据后再保存。')
+        old_text = document['text']
+        try:
+            update = UpdateFilePatch.parse(patch)
+            if update.path != path:
+                raise AuthorPatchError('author_patch_wrong_path', '补丁头的路径应与读取返回的 patch_path 完全一致。')
+            new_text = update.apply(old_text)
+        except AuthorPatchError as error:
+            raise ExecutionPolicyError(error.code, str(error), kind='fix_arguments') from error
+        if self.ports.sanitize(new_text) != new_text:
+            raise ExecutionPolicyError('author_workspace_secret', '请移除内容中的凭据后再保存。')
+        return AuthorEdit(revision, old_text, new_text)
+
+    def _prepare_document_patch(self, kind: str, item_id: str, edit_ref: str, patch: str) -> AuthorEdit:
+        try:
+            document = asdict(self.ports.documents.read(kind, item_id))
+        except AuthorDocumentNotFound as error:
+            raise ExecutionPolicyError('author_workspace_revision_conflict', '原文档已不存在。请重新读取编辑目标。') from error
+        except AuthorDocumentError as error:
+            raise ExecutionPolicyError('author_patch_invalid', str(error)) from error
+        if document['metadata'].get('bootstrap'):
+            raise ExecutionPolicyError('author_workspace_revision_conflict', '原文档已不存在。请重新读取编辑目标。')
+        path = _document_patch_path(document)
+        return self._resolve_patch(document, document['kind'], document['item_id'], path, edit_ref, patch)
+
+    def _prepare_file_patch(self, path: str, edit_ref: str, patch: str) -> AuthorEdit:
+        try:
+            document = asdict(self._file_store().read(path, include_managed=False, preserve_line_endings=True))
+        except AuthorFileNotFound as error:
+            raise ExecutionPolicyError('author_file_not_found', str(error)) from error
+        except AuthorFileError as error:
+            raise ExecutionPolicyError('author_file_invalid', str(error)) from error
+        path = document['path']
+        raw_text = document['text']
+        document['text'] = raw_text.removeprefix('\ufeff')
+        prefix = '\ufeff' if raw_text.startswith('\ufeff') else ''
+        edit = self._resolve_patch(document, 'file', path, path, edit_ref, patch)
+        new_text = prefix + edit.new_text
+        if len(new_text.encode('utf-8')) > _AUTHOR_FILE_CONTENT['maxLength']:
+            raise ExecutionPolicyError('author_file_invalid', '修改后的文件超出作者文件大小限制。')
+        return AuthorEdit(edit.revision, raw_text, new_text)
+
     def assess(self, arguments: dict, call: ToolCallContext) -> ActionAssessment:
         """Build an exact write assessment using trusted scope and user evidence."""
         self._source(arguments['user_quote'])
         document = call.capability_id == AUTHOR_DOCUMENT_WRITE
         target = arguments['item_id'] if document else arguments['entry_id']
         kind = arguments['kind'] if document else 'note'
+        receipt = AuthorWriteReceipt.from_call(arguments, call)
         if document:
             self._validate_document(kind, target)
-        relevant = ('new_text', 'old_text') if document else ('content',)
+        if document and _uses_hunks(arguments):
+            if self._receipt(receipt) is None:
+                self._prepare_document_patch(kind, target, arguments['edit_ref'], arguments['patch'])
+            relevant = ()
+        else:
+            relevant = ('new_text', 'old_text') if document else ('content',)
         if any(self.ports.sanitize(arguments[key]) != arguments[key] for key in relevant):
             raise ExecutionPolicyError('author_workspace_secret', '请移除内容中的凭据后再保存。')
-        receipt = AuthorWriteReceipt.from_call(arguments, call)
         return ActionAssessment(
             effects=frozenset({'write'}), resource_domains=frozenset({'local_filesystem'}),
             resolved_resources=(f'workspace:{self.ports.novel_id}/{kind}/{target}#write',),
@@ -355,13 +476,19 @@ class AuthorWorkspaceTools:
         self._source(arguments['user_quote'])
         capability = call.capability_id
         path = arguments['path']
+        receipt = AuthorWriteReceipt.from_call(arguments, call)
         if capability == AUTHOR_FILE_CREATE:
             self.ports.files.validate_write(path, allow_missing=True)
             relevant = ('content',)
             target = path
         elif capability == AUTHOR_FILE_EDIT:
             self.ports.files.validate_write(path, allow_missing=False)
-            relevant = ('old_text', 'new_text')
+            if _uses_hunks(arguments):
+                if self._receipt(receipt) is None:
+                    self._prepare_file_patch(path, arguments['edit_ref'], arguments['patch'])
+                relevant = ()
+            else:
+                relevant = ('old_text', 'new_text')
             target = path
         elif capability == AUTHOR_FILE_MOVE:
             self.ports.files.validate_write(path, allow_missing=False)
@@ -372,7 +499,6 @@ class AuthorWorkspaceTools:
             raise ExecutionPolicyError('author_file_capability', '未知的普通作者文件写操作。')
         if any(self.ports.sanitize(arguments[key]) != arguments[key] for key in relevant):
             raise ExecutionPolicyError('author_workspace_secret', '请移除内容中的凭据后再保存。')
-        receipt = AuthorWriteReceipt.from_call(arguments, call)
         return ActionAssessment(
             effects=frozenset({'write'}), resource_domains=frozenset({'local_filesystem'}),
             resolved_resources=(f'workspace:{self.ports.novel_id}/file/{target}#write',),
@@ -385,13 +511,16 @@ class AuthorWorkspaceTools:
     def _handler_arguments(arguments: Mapping[str, Any], call: ToolCallContext) -> dict:
         return {**arguments, '_receipt': AuthorWriteReceipt.from_call(arguments, call)}
 
-    def edit_document(self, kind: str, item_id: str, expected_revision: str,
-                      old_text: str, new_text: str, user_quote: str, *, _receipt: AuthorWriteReceipt) -> dict:
+    def edit_document(self, kind: str, item_id: str, expected_revision: str = '',
+                      old_text: str = '', new_text: str = '', user_quote: str = '', *,
+                      _receipt: AuthorWriteReceipt, patch: str | None = None, edit_ref: str = '') -> dict:
         """Apply a revision-checked document patch and publish its durable receipt."""
         self._source(user_quote)
         self._validate_document(kind, item_id)
         def apply():
-            result = asdict(self.ports.documents.edit(kind, item_id, expected_revision, old_text, new_text))
+            edit = (self._prepare_document_patch(kind, item_id, edit_ref, patch) if patch is not None
+                    else AuthorEdit(expected_revision, old_text, new_text))
+            result = asdict(self.ports.documents.edit(kind, item_id, edit.revision, edit.old_text, edit.new_text))
             return {**result, 'revision': result['revision_after']}
 
         return self._write(_receipt, apply)
@@ -406,13 +535,19 @@ class AuthorWorkspaceTools:
 
         return self._write(_receipt, apply)
 
-    def edit_file(self, path: str, expected_revision: str, old_text: str,
-                  new_text: str, user_quote: str, *, _receipt: AuthorWriteReceipt) -> dict:
+    def edit_file(self, path: str, expected_revision: str = '', old_text: str = '',
+                  new_text: str = '', user_quote: str = '', *, _receipt: AuthorWriteReceipt,
+                  patch: str | None = None, edit_ref: str = '') -> dict:
         """Edit one ordinary author document with exact revision and text CAS."""
         self._source(user_quote)
 
         def apply():
-            return asdict(self._file_store().edit(path, expected_revision, old_text, new_text))
+            store = self._file_store()
+            if patch is None:
+                return asdict(store.edit(path, expected_revision, old_text, new_text))
+            edit = self._prepare_file_patch(path, edit_ref, patch)
+            return asdict(store.edit(path, edit.revision, edit.old_text, edit.new_text,
+                                     preserve_line_endings=True))
 
         return self._write(_receipt, apply)
 

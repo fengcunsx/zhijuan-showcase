@@ -5,6 +5,7 @@ import json
 from typing import Any, Mapping, Protocol
 
 from main_agent.chat_security import SecretRedactor
+from workspace.author_patch import UpdateFilePatch
 
 
 class ApprovalPreviewPort(Protocol):
@@ -61,6 +62,8 @@ class ToolArgumentPreview:
         if capability_id in {"fs.write", "fs.edit", "fs.apply_patch"}:
             targets = arguments.get("patches", []) if capability_id == "fs.apply_patch" else [arguments]
             return "\n".join(self._file(target, capability_id == "fs.write") for target in targets)
+        if capability_id in {'workspace.author.edit', 'workspace.author.file.edit'} and 'patch' in arguments:
+            return UpdateFilePatch.parse(arguments['patch']).change_lines()
         if capability_id == 'workspace.author.edit':
             return self._content('修改后正文', str(arguments['new_text']))
         if capability_id in {'workspace.author.file.create', 'workspace.author.file.edit'}:

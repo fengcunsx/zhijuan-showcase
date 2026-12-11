@@ -420,12 +420,13 @@ class NovelVFS:
             raise FileNotFoundError(f"File not found: {virtual_path!r}")
         return target.read_text(encoding="utf-8")
 
-    def write_text(self, virtual_path: str, content: str) -> None:
+    def write_text(self, virtual_path: str, content: str, *, newline: str | None = None) -> None:
         """Atomically replace a UTF-8 text file, creating parent directories as needed.
 
                 Args:
                     virtual_path: Workspace-relative target; e.g. ``"chapters/vol001/0012.md"``.
                     content: Complete prose or Markdown text to persist; e.g. ``"Chapter 12: Lin Yue finds an old key in the rain."``.
+                    newline: Text I/O newline policy. Pass ``""`` to write a patch's exact line endings.
 
                 Returns:
                     ``None``. The target is replaced through a sibling temporary file, so readers do not observe a partially written body.
@@ -434,7 +435,7 @@ class NovelVFS:
                     ``vfs.write_text("chapters/vol001/0012.md", "Chapter 12: Lin Yue finds an old key in the rain.")`` stores the complete chapter text; ``ChapterStore`` uses this VFS path when committing prose."""
         target = self.resolve(virtual_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        self._atomic_write(target, lambda p: p.write_text(content, encoding="utf-8"))
+        self._atomic_write(target, lambda p: p.write_text(content, encoding="utf-8", newline=newline))
 
     def read_yaml(self, virtual_path: str) -> dict | list:
         """Load a UTF-8 YAML mapping or list from a workspace file using the safe loader.

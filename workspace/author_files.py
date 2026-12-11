@@ -428,8 +428,13 @@ class AuthorFileStore:
         *,
         include_managed: bool = True,
         exclude_roots: Iterable[str] = (),
+        preserve_line_endings: bool = False,
     ) -> AuthorFileDocument:
-        """Read one bounded UTF-8 author document and return its revision."""
+        """Read a bounded UTF-8 document and its byte revision.
+
+        The internal exact-text mode preserves line endings and a UTF-8 BOM for
+        patch compilation and compare-and-swap. Tool reads use the normalized text.
+        """
         normalized, target = self.policy.validate_read(
             path,
             include_managed=include_managed,
@@ -444,7 +449,8 @@ class AuthorFileStore:
                 f"author file exceeds {AUTHOR_FILE_MAX_BYTES} bytes: {normalized!r}"
             )
         try:
-            text = raw.decode("utf-8-sig").replace("\r\n", "\n")
+            text = (raw.decode("utf-8") if preserve_line_endings
+                    else raw.decode("utf-8-sig").replace("\r\n", "\n"))
         except UnicodeDecodeError as error:
             raise AuthorFileValidationError("author file is not valid UTF-8") from error
         if "\x00" in text:
@@ -559,10 +565,16 @@ class AuthorFileStore:
         expected_revision: str,
         old_text: str,
         new_text: str,
+        *,
+        preserve_line_endings: bool = False,
     ) -> AuthorFileReceipt:
-        """Replace one ordinary document after exact revision and text checks."""
+        """Replace one ordinary document after exact revision and text checks.
+
+        With preserve_line_endings, the compiled patch supplies the exact line
+        endings. Existing full-text callers use the host text I/O policy.
+        """
         normalized, _ = self.policy.validate_write(path, allow_missing=False)
-        current = self.read(normalized, include_managed=False)
+        current = self.read(normalized, include_managed=False, preserve_line_endings=preserve_line_endings)
         if current.revision != expected_revision:
             raise AuthorFileConflict(
                 normalized, expected_revision, current.revision, reason="revision mismatch"
@@ -576,7 +588,7 @@ class AuthorFileStore:
             return AuthorFileReceipt(
                 "edit", normalized, None, current.revision, current.revision, False, current.size
             )
-        self.vfs.write_text(normalized, text)
+        self.vfs.write_text(normalized, text, newline="" if preserve_line_endings else None)
         updated = self.read(normalized, include_managed=False)
         return AuthorFileReceipt(
             "edit", normalized, None, current.revision, updated.revision, True, updated.size
