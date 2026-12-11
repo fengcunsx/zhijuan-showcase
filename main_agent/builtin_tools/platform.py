@@ -15,6 +15,7 @@ from typing import Any, Callable, Iterable
 
 from agent.execution import FilesystemBackend, ProcessBackend, PythonBackend, WebBackend
 from agent.execution.errors import tool_failure_disposition
+from agent.tool_arguments import normalize_arguments
 from agent.tool_effects import ToolEffectKind
 from agent.tools import (
     ActionAssessment,
@@ -34,6 +35,12 @@ from agent.tools import (
 from main_agent.builtin_tools.agent_control import SubAgentControlBackend
 from main_agent.builtin_tools.sandbox_policy import assess_invocation, isolation_description
 from main_agent.builtin_tools.control import ArtifactBackend, SessionControlBackend
+from main_agent.builtin_tools.invoke_envelope import (
+    DuplicateJsonKeyError,
+    InvokeEnvelopeError,
+    normalize_invoke_envelope,
+    reject_duplicate_json_keys,
+)
 from main_agent.builtin_tools.projection import ProgressiveToolProjection
 from main_agent.builtin_tools.recovery import (
     BackendEffectVerifier, SessionOperationVerifier, task_call_arguments,
@@ -124,6 +131,15 @@ TOOL_INVOKE_DEFINITION = ToolDefinition(
     ),
 )
 
+# Model-visible tools whose argument identity cannot be guessed from a
+# last-value-wins duplicate key. The native author pair edits author-owned
+# documents, so repeated target fields must fail instead of silently choosing.
+_STRICT_DUPLICATE_KEY_TOOLS = frozenset({
+    TOOL_INVOKE_DEFINITION.name,
+    "workspace_author_read",
+    "workspace_author_edit",
+})
+
 
 def _argument_feedback(reason: str, name: str) -> str:
     """Bound trusted diagnostics and append a value-free invocation example.
@@ -172,8 +188,96 @@ def _invoke_schema_feedback(error: InvalidArguments) -> str:
     return _argument_feedback(reason, TOOL_INVOKE_DEFINITION.name)
 
 
+# Host-known legacy fields: full-body edit callers may still reach the runtime,
+# but a new model request must use the advertised patch-only contract.
+_LEGACY_AUTHOR_EDIT_FIELDS = frozenset({"expected_revision", "old_text", "new_text"})
+
+
+def _model_schema_rejection(
+    definition: ToolDefinition, arguments: dict,
+) -> ToolResult | None:
+    """Validate a model request against a stricter advertised contract.
+
+    Args:
+        definition: Binding definition, whose optional ``model_input_schema``
+            is the model-facing contract. Example: ``workspace.author.edit``
+            requires ``kind, item_id, user_quote, edit_ref, patch``.
+        arguments: Decoded model arguments, e.g. ``{"kind": "character",
+            "item_id": "lin-cheng", "user_quote": "…", "edit_ref": "v1.…",
+            "patch": "*** Begin Patch\\n..."}``.
+
+    Returns:
+        ``None`` when no stricter contract exists or the value conforms;
+        otherwise a failed ``ToolResult`` with ``invalid_arguments`` and a
+        field-specific repair message. Missing fields, known legacy fields,
+        and other out-of-contract fields are reported separately without
+        echoing supplied values.
+    """
+    schema = definition.model_input_schema
+    if schema is None:
+        return None
+    try:
+        # Match the Runtime's safe normalizer before validating, so an
+        # otherwise valid value such as kind="Character" reaches assessment
+        # instead of failing this precheck. The Runtime still normalizes and
+        # audits the original model arguments on the dispatch path.
+        normalized = normalize_arguments(dict(arguments), schema).arguments
+        validate_json_schema(normalized, schema)
+    except InvalidArguments as error:
+        return ToolResult(
+            status="failed",
+            error_code="invalid_arguments",
+            error_kind=error.kind,
+            message=_model_schema_feedback(definition, arguments, error),
+        )
+
+
+def _model_schema_feedback(
+    definition: ToolDefinition, arguments: dict, error: InvalidArguments,
+) -> str:
+    """Build actionable, value-free feedback for one model-contract violation.
+
+    Args:
+        definition: Definition carrying the stricter model schema.
+        arguments: Supplied model argument mapping.
+        error: First structural rejection from schema validation.
+
+    Returns:
+        At most 512 characters naming the advertised fields and distinguishing
+        missing required fields from host-known legacy fields. Arbitrary
+        unknown keys are not named because their names may contain user text.
+    """
+    schema = definition.model_input_schema or {}
+    properties = schema.get("properties", {})
+    required = schema.get("required", [])
+    legacy = sorted(set(arguments) & _LEGACY_AUTHOR_EDIT_FIELDS)
+    missing = [field for field in required if field not in arguments]
+    parts: list[str] = []
+    if missing:
+        parts.append("missing required field(s) " + ", ".join(missing))
+    if legacy:
+        parts.append(
+            "legacy field(s) " + ", ".join(legacy)
+            + " are not accepted in a model request; send edit_ref and patch"
+        )
+    unknown = [
+        key for key in arguments
+        if key not in properties and key not in _LEGACY_AUTHOR_EDIT_FIELDS
+    ]
+    if unknown:
+        parts.append("remove fields outside the advertised contract")
+    if not parts:
+        parts.append(f"{error.path}: {error.message}")
+    contract = ", ".join(properties) or "the advertised contract"
+    return (
+        f"'{definition.name}' accepts only {contract}. " + "; ".join(parts) + "."
+    )[:512]
+
+
 CORE_NATIVE_CAPABILITIES = frozenset({
     "memory.edit.start",
+    "workspace.author.read",
+    "workspace.author.edit",
     "chapter.draft.start",
     USER_QUESTION_TOOL,
     "session.status",
@@ -502,6 +606,21 @@ class BuiltinToolPlatform:
         """
         return self.projection.view
 
+    @property
+    def model_view_id(self) -> str:
+        """Return the short version advertised to the model for this view.
+
+        Returns:
+            The current ``"v1"``, ``"v2"``, … version owned by the projection.
+            The full digest remains ``current_view.id`` for runtime,
+            authorization, approval, receipt, and journal identity.
+
+        Example:
+            ``gateway_arguments["extension_view_id"] = platform.model_view_id``
+            yields the same short value shown in the model advertisement.
+        """
+        return self.projection.model_view_id
+
     def refresh(self) -> bool:
         """Rebuild the progressive view from the current runtime binding set.
 
@@ -695,7 +814,7 @@ class BuiltinToolPlatform:
                 name: Tool name selecting a format hint, without changing parsing.
 
             Returns:
-                Returns the decoded ``dict[str, Any]``; malformed JSON or a non-object value returns a failed ``ToolResult`` with ``error_code="bad_arguments_json"``.
+                Returns the decoded ``dict[str, Any]``; malformed JSON or a non-object value returns a failed ``ToolResult`` with ``error_code="bad_arguments_json"``. For ``tool.invoke`` and the native author read/edit tools, a repeated JSON object key is also rejected.
 
                 The decoded mapping, or a failed Tool result for malformed input.
 
@@ -703,9 +822,30 @@ class BuiltinToolPlatform:
                 ``parsed = BuiltinToolPlatform._parse_model_arguments('{"path": "chapters/ch.00012.md", "offset": 0, "limit": 200}')``
         """
         try:
-            parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
+            if isinstance(arguments, str):
+                parsed = (
+                    json.loads(
+                        arguments,
+                        object_pairs_hook=reject_duplicate_json_keys,
+                    )
+                    if name in _STRICT_DUPLICATE_KEY_TOOLS
+                    else json.loads(arguments)
+                )
+            else:
+                parsed = arguments
             if not isinstance(parsed, dict):
                 raise ValueError("arguments must be an object")
+        except DuplicateJsonKeyError:
+            return ToolResult(
+                status="failed",
+                error_code="bad_arguments_json",
+                message=_argument_feedback(
+                    "A JSON object repeats a field name; each field may appear "
+                    "only once.",
+                    name,
+                ),
+                error_kind=tool_failure_disposition("bad_arguments_json").kind,
+            )
         except (json.JSONDecodeError, ValueError) as exc:
             reason = (f"JSON parsing failed at line {exc.lineno}, column {exc.colno}."
                       if isinstance(exc, json.JSONDecodeError)
@@ -804,6 +944,24 @@ class BuiltinToolPlatform:
             Example:
                 ``result = await platform._dispatch_invoke_gateway({"extension_view_id": extension_view_id, "capability_id": "fs.read"}, chapter_call_context, task_id="task-outline-50")``
         """
+        try:
+            parsed = normalize_invoke_envelope(parsed)
+        except InvokeEnvelopeError as exc:
+            self._audit_gateway(
+                kind="tool.invoke",
+                context=context,
+                status="failed",
+                capability_id=str(parsed.get("capability_id", "")),
+                reason="bad_gateway_arguments",
+            )
+            return ToolResult(
+                status="failed",
+                error_code="bad_gateway_arguments",
+                error_kind=tool_failure_disposition("bad_gateway_arguments").kind,
+                message=_argument_feedback(
+                    exc.message, TOOL_INVOKE_DEFINITION.name
+                ),
+            )
         schema_message = None
         try:
             try:
@@ -844,9 +1002,27 @@ class BuiltinToolPlatform:
                 capability_id=str(parsed.get("capability_id", "")),
                 reason=code,
             )
-            message = schema_message or "deferred capability route was rejected"
+            if code == "stale_tool_view":
+                message = _argument_feedback(
+                    f"The view version is stale; the current version is "
+                    f"{self.model_view_id}. Run tool.search again to load the "
+                    "current contract.",
+                    TOOL_INVOKE_DEFINITION.name,
+                )
+            else:
+                message = schema_message or "deferred capability route was rejected"
             return ToolResult(status="failed", error_code=code, message=message,
                               error_kind=tool_failure_disposition(code).kind)
+        model_rejection = _model_schema_rejection(binding.definition, parsed["arguments"])
+        if model_rejection is not None:
+            self._audit_gateway(
+                kind="tool.invoke",
+                context=context,
+                status="failed",
+                capability_id=binding.capability_id,
+                reason=model_rejection.error_code or "invalid_arguments",
+            )
+            return model_rejection
         target_context = replace(
             context,
             capability_id=binding.capability_id,
@@ -904,6 +1080,9 @@ class BuiltinToolPlatform:
                 error_code="direct_deferred_call",
                 message="deferred capabilities must be called through tool.invoke",
             )
+        model_rejection = _model_schema_rejection(binding.definition, parsed)
+        if model_rejection is not None:
+            return model_rejection
         trusted_context = replace(context, capability_id=binding.capability_id)
         return await self.runtime.dispatch_for_runner(
             self.current_view, name, parsed, trusted_context

@@ -76,6 +76,10 @@ def definition_digest(definition: ToolDefinition) -> str:
         "output_schema": definition.output_schema,
         "schema_version": definition.schema_version,
     }
+    # Keep the historical digest for definitions without a stricter model
+    # contract, while binding a loaded route to both surfaces when one exists.
+    if definition.model_input_schema is not None:
+        payload["model_input_schema"] = definition.model_input_schema
     return hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest()
 
 
@@ -238,12 +242,18 @@ class ProgressiveToolProjection:
     def journal_state(self) -> dict[str, Any]:
         """Snapshot LRU and full projection history without serializing Tool handlers.
 
-        The view ID identifies the immutable authority; loaded route fields keep
-        last_used and insertion order rather than renumbering them on export.
+        The digest ``view_id`` identifies the immutable authority; the explicit
+        ``model_view_id`` records the exact short wire version that model calls
+        and their reconciliation receipts were bound to. New checkpoints always
+        carry it; older snapshots that lack the marker are legacy format. Loaded
+        route fields keep last_used and insertion order rather than renumbering
+        them on export.
         """
         from dataclasses import asdict
 
-        return {"view_id": self._view.id if self._view else None,
+        return {"view_id": self._view.id if self._view is not None else None,
+                **({"model_view_id": f"v{self._generation}"}
+                   if self._view is not None else {}),
                 "generation": self._generation, "use_sequence": self._use_sequence,
                 "loaded": [asdict(value) for value in self._loaded.values()],
                 "released_scopes": sorted(self._released_scopes),
@@ -302,6 +312,29 @@ class ProgressiveToolProjection:
         return self._generation
 
     @property
+    def model_view_id(self) -> str:
+        """Return the short model-facing version of the current view.
+
+        The value advances with every authoritative view change, including a
+        return to a previously seen digest (``A -> B -> A`` becomes ``v1``,
+        ``v2``, ``v3``). A digest is never exposed as a model-facing version, so
+        an earlier projection message cannot authorize a later bound view.
+
+        Returns:
+            Current short version such as ``"v1"``.
+
+        Raises:
+            RuntimeError: No view has been refreshed yet.
+
+        Example:
+            ``platform.projection.model_view_id`` is ``"v3"`` after the view
+            changed from A to B and back to A.
+        """
+        if self._view is None:
+            raise RuntimeError("Tool projection has not been refreshed")
+        return f"v{self._generation}"
+
+    @property
     def messages(self) -> tuple[ProjectionMessage, ...]:
         """Return the append-only projection records currently retained.
 
@@ -352,7 +385,9 @@ class ProgressiveToolProjection:
             self._view = view
             return False
         previous = self._view
-        previous_id = previous.id if previous is not None else None
+        previous_id = (
+            f"v{self._generation}" if previous is not None else None
+        )
         self._view = view
         self._generation += 1
         bindings = self._bindings_by_capability(view)
@@ -412,14 +447,14 @@ class ProgressiveToolProjection:
         if not selected:
             return {
                 "status": "not_found",
-                "view_id": self.view.id,
+                "view_id": self.model_view_id,
                 "generation": self.generation,
                 "matches": [],
             }
         if len(selected) > self.max_loaded_per_task:
             return {
                 "status": "failed", "error_code": "loaded_capacity_exceeded",
-                "view_id": self.view.id, "generation": self.generation,
+                "view_id": self.model_view_id, "generation": self.generation,
                 "matches": [], "evicted_capability_ids": [],
             }
         self._released_scopes.discard(scope)
@@ -428,7 +463,7 @@ class ProgressiveToolProjection:
         matches, appended = self._load_selection(scope, selected)
         return {
             "status": "loaded" if appended else "already_loaded",
-            "view_id": self.view.id,
+            "view_id": self.model_view_id,
             "generation": self.generation,
             "matches": matches,
             "appended_record_ids": appended,
@@ -664,12 +699,12 @@ class ProgressiveToolProjection:
         """
 
         scope = task_id or self.TURN_SCOPE
-        if view_id != self.view.id:
+        if view_id != self.model_view_id:
             raise ValueError("stale_tool_view")
         if scope in self._released_scopes:
             raise ValueError("capability_scope_released")
         loaded = self._loaded.get((scope, capability_id))
-        if loaded is None or loaded.view_id != view_id:
+        if loaded is None or loaded.generation != self.generation:
             raise ValueError("capability_not_loaded")
         binding = self._bindings_by_capability(self.view).get(capability_id)
         if binding is None or definition_digest(binding.definition) != loaded.definition_digest:
@@ -755,7 +790,7 @@ class ProgressiveToolProjection:
         """
         scope = task_id or self.TURN_SCOPE
         return {
-            "tool_view_id": self.view.id,
+            "tool_view_id": self.model_view_id,
             "tool_view_generation": self.generation,
             "loaded_capabilities": [
                 item.capability_id for item in self.loaded if item.task_id == scope
@@ -799,7 +834,7 @@ class ProgressiveToolProjection:
         """
         deferred = self._deferred_bindings()
         payload = {
-            "view_id": self.view.id,
+            "view_id": self.model_view_id,
             "generation": self.generation,
             "supersedes": previous_id,
             "authority": "This is capability discovery only; execution authorization remains with the host.",
@@ -884,14 +919,15 @@ class ProgressiveToolProjection:
             and "durable" in binding.policy.possible_execution_modes
         ):
             delivery_options.append("background")
+        model_view_id = f"v{loaded.generation}"
         return {
-            "view_id": loaded.view_id,
+            "view_id": model_view_id,
             "generation": loaded.generation,
             "task_id": loaded.task_id,
             "capability_id": binding.capability_id,
             "definition_digest": loaded.definition_digest,
             "purpose": binding.definition.description,
-            "argument_contract": binding.definition.input_schema,
+            "argument_contract": binding.definition.provider_input_schema,
             "delivery": {
                 "default": "wait",
                 "options": delivery_options,
@@ -900,7 +936,7 @@ class ProgressiveToolProjection:
             "invoke_via": {
                 "tool": "tool.invoke",
                 "arguments": {
-                    "extension_view_id": loaded.view_id,
+                    "extension_view_id": model_view_id,
                     "capability_id": binding.capability_id,
                     "delivery": "<wait|background>"
                     if "background" in delivery_options else "wait",

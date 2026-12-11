@@ -6,6 +6,10 @@ import json
 from typing import Any, Protocol
 
 from agent.run_state import RunCheckpoint, content_digest
+from main_agent.builtin_tools.invoke_envelope import (
+    normalize_invoke_envelope,
+    reject_duplicate_json_keys,
+)
 from main_agent.continuation_models import ExecutionRecord, ExecutionState
 from main_agent.models import ApprovalIdentity
 
@@ -16,6 +20,35 @@ class EffectApprovalRecords(Protocol):
     def get(self, execution_id: str) -> ExecutionRecord:
         """Read the execution, raising KeyError when no such execution exists."""
         ...
+
+
+def _checkpoint_model_view_id(checkpoint: RunCheckpoint) -> str:
+    """Return the model-facing view version bound by this checkpoint.
+
+    New projection journal snapshots persist an explicit short
+    ``model_view_id`` next to the digest. Older journal state already carried a
+    generation counter for unrelated purposes, so its presence is not evidence
+    of the short wire format. A checkpoint without the explicit marker is a
+    legacy reconciliation and binds the exact stored digest; it never accepts a
+    different or fuzzy value.
+
+    Args:
+        checkpoint: Open uncertain-effect checkpoint.
+
+    Returns:
+        The persisted short ``"vN"`` marker, or the checkpoint's full ToolView
+        digest for legacy checkpoints.
+
+    Example:
+        A checkpoint whose projection state includes ``model_view_id="v3"``
+        returns ``"v3"``; one without the marker returns its digest.
+    """
+    projection = checkpoint.runtime_state.get("tool_projection", {})
+    owned = projection.get("projection", {}) if isinstance(projection, Mapping) else {}
+    marker = owned.get("model_view_id") if isinstance(owned, Mapping) else None
+    if isinstance(marker, str) and marker:
+        return marker
+    return checkpoint.tool_view_id
 
 
 @dataclass(frozen=True)
@@ -114,20 +147,25 @@ class JournalEffectApprovalSource:
     @staticmethod
     def _matches_call(checkpoint: RunCheckpoint, prepared: Mapping[str, Any]) -> bool:
         current = checkpoint.current_tool_call
-        arguments = current['arguments']
-        if isinstance(arguments, str):
-            arguments = json.loads(arguments)
-        if not isinstance(arguments, Mapping):
-            return False
-        if current['name'] == 'tool.invoke':
-            if (arguments.get('capability_id') != prepared['capability_id']
-                    or arguments.get('extension_view_id') != checkpoint.tool_view_id):
+        try:
+            arguments = _decode_persisted_arguments(current['arguments'])
+            if not isinstance(arguments, Mapping):
                 return False
-            arguments = arguments.get('arguments')
-        elif current['name'] != prepared['tool_name']:
+            if current['name'] == 'tool.invoke':
+                # Reuse the same uniquely recoverable envelope repair as the
+                # gateway so an executed repaired call still reconciles. A
+                # duplicate key or irreparable shape is a mismatch here; it
+                # must never become a second authorization path.
+                arguments = normalize_invoke_envelope(arguments)
+                if (arguments.get('capability_id') != prepared['capability_id']
+                        or arguments.get('extension_view_id')
+                        != _checkpoint_model_view_id(checkpoint)):
+                    return False
+                arguments = _decode_persisted_arguments(arguments.get('arguments'))
+            elif current['name'] != prepared['tool_name']:
+                return False
+        except (ValueError, TypeError):
             return False
-        if isinstance(arguments, str):
-            arguments = json.loads(arguments)
         return (isinstance(arguments, Mapping)
                 and content_digest(arguments) == prepared['arguments_digest'])
 
@@ -146,3 +184,27 @@ class JournalEffectApprovalSource:
             checkpoint_version=checkpoint.version,
             checkpoint_digest=checkpoint.digest,
         )
+
+
+def _decode_persisted_arguments(value: Any) -> Any:
+    """Decode one persisted checkpoint argument value with strict JSON keys.
+
+    Args:
+        value: Stored root or nested argument value. A string is decoded as
+            JSON; mappings and other JSON values pass through unchanged.
+
+    Returns:
+        The decoded value or the original non-string value.
+
+    Raises:
+        ValueError: The string is malformed JSON or repeats an object key.
+            ``_matches_call`` converts this to an exact-identity mismatch, so
+            recovery refuses it rather than choosing one duplicate value.
+
+    Example:
+        ``_decode_persisted_arguments('{"capability_id": "fs.write"}')``
+        returns that mapping; a string repeating ``capability_id`` raises.
+    """
+    if not isinstance(value, str):
+        return value
+    return json.loads(value, object_pairs_hook=reject_duplicate_json_keys)

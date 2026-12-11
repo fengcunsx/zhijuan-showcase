@@ -94,12 +94,40 @@ _PATCH_GUIDE = (
 
 
 def _edit_schema(target: dict, text: dict) -> dict:
-    """Advertise hunk editing while keeping existing exact-body callers compatible."""
+    """Keep the runtime-compatible schema for legacy exact-body callers.
+
+    This schema remains the runtime validation and persisted-call contract.
+    New model requests are restricted by ``_model_patch_schema`` instead, so a
+    legacy caller never needs a new transport while a model cannot send the
+    legacy fields.
+    """
     return {
         'type': 'object', 'additionalProperties': False,
         'properties': {**target, 'user_quote': _USER_QUOTE, **_PATCH_INPUT,
                        'expected_revision': _REVISION, 'old_text': text, 'new_text': text},
         'required': [*target, 'user_quote'],
+    }
+
+
+def _model_patch_schema(target: dict) -> dict:
+    """Build the patch-only argument contract advertised to the model.
+
+    Args:
+        target: Target identity properties, such as ``{"kind": {...},
+            "item_id": {...}}`` for a typed document or ``{"path": {...}}``
+            for an ordinary file.
+
+    Returns:
+        Strict object schema whose only properties are the target fields,
+        ``user_quote``, ``edit_ref``, and ``patch``; all are required. Legacy
+        full-body fields are absent and ``additionalProperties`` is ``False``,
+        so the gateway/native model contract check rejects them before any
+        assessment.
+    """
+    return {
+        'type': 'object', 'additionalProperties': False,
+        'properties': {**target, 'user_quote': _USER_QUOTE, **_PATCH_INPUT},
+        'required': [*target, 'user_quote', 'edit_ref', 'patch'],
     }
 
 
@@ -206,6 +234,7 @@ class AuthorWorkspaceTools:
             'Use the current user\'s exact words as evidence. '
             'This edits authorial intent. An already revealed fact goes through memory_edit_start.',
             _edit_schema(_DOCUMENT_TARGET, {'type': 'string', 'maxLength': 32000}), self.edit_document,
+            model_schema=_model_patch_schema(_DOCUMENT_TARGET),
         )
         note = self._write_binding(
             AUTHOR_NOTE_WRITE, 'memory_project_remember',
@@ -284,6 +313,9 @@ class AuthorWorkspaceTools:
             _edit_schema({'path': {'type': 'string', 'minLength': 1, 'maxLength': 512}}, _AUTHOR_FILE_CONTENT),
             self.edit_file,
             analyzer=self.assess_file,
+            model_schema=_model_patch_schema(
+                {'path': {'type': 'string', 'minLength': 1, 'maxLength': 512}}
+            ),
         )
         file_move = self._write_binding(
             AUTHOR_FILE_MOVE,
@@ -300,9 +332,11 @@ class AuthorWorkspaceTools:
         )
         return read, edit, note, file_list, file_read, file_search, file_create, file_edit, file_move
 
-    def _write_binding(self, capability, name, description, schema, handler, *, analyzer=None) -> ToolBinding:
+    def _write_binding(self, capability, name, description, schema, handler, *,
+                       analyzer=None, model_schema=None) -> ToolBinding:
         return ToolBinding(
-            capability, ToolDefinition(name, description, schema), handler,
+            capability, ToolDefinition(name, description, schema,
+                                       model_input_schema=model_schema), handler,
             ToolPolicy(frozenset({'write'}), resource_domains=frozenset({'local_filesystem'}),
                        reversibility='reversible', idempotency='conditional', analyzer=analyzer or self.assess),
             effect_kind=ToolEffectKind.QUERYABLE, effect_verifier=self,

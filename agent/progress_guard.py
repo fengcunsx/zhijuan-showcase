@@ -303,7 +303,17 @@ def _logical_call(name: str, arguments: Any) -> tuple[str, Any]:
         except ValueError:
             pass
     if name == "tool.invoke" and isinstance(arguments, Mapping):
-        return str(arguments.get("capability_id", name)), arguments.get("arguments", {})
+        inner = arguments
+        # Observe the same uniquely recoverable wrapper shapes the gateway
+        # repairs, without duplicating its validation or authorization.
+        nested = inner.get("arguments")
+        if (
+            "capability_id" not in inner
+            and isinstance(nested, Mapping)
+            and "capability_id" in nested
+        ):
+            inner = nested
+        return str(inner.get("capability_id", name)), inner.get("arguments", {})
     return name, dict(arguments) if isinstance(arguments, Mapping) else arguments
 
 

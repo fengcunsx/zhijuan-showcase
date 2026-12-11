@@ -24,9 +24,55 @@ from main_agent.cli import ChatJournal, run_chat
 from main_agent.composition import create_main_agent_runtime
 from main_agent.production_providers import JsonlCallAudit, ProductionGateway, ProviderConnection
 from main_agent.runtime_config import MainAgentRuntimeConfig, ProviderManifest, RuntimeProviders
+from workspace.author_patch import UPDATE_FILE_HEADER
 
 FACTORY = "main_agent.testing_chat_providers:build"
 PASSPHRASE = "银色钟摆"
+
+
+def _wire_for(tools, canonical_name: str) -> str:
+    """Return the provider wire name for one canonical model Tool name.
+
+    Args:
+        tools: Request ``tools`` list of OpenAI-style function schemas.
+        canonical_name: Canonical name such as ``"workspace.author.read"`` or
+            ``"tool.invoke"``.
+
+    Returns:
+        The unchanged valid name or its alias; the alias form appends a digest
+        suffix, so both an exact match and a ``<stem>_`` prefix are accepted.
+    """
+    stem = canonical_name.replace(".", "_")
+    for tool in tools:
+        name = tool["function"]["name"]
+        if name == stem or name.startswith(stem + "_"):
+            return name
+    raise LookupError(f"no provider schema for {canonical_name}")
+
+
+def _append_patch(path: str, text: str, addition: str) -> str:
+    """Build an EOF-append hunk using the document's trailing lines as context.
+
+    Args:
+        path: Exact ``patch_path`` returned by the matching read Tool.
+        text: Current document text returned by that read.
+        addition: Text to append after the last line.
+
+    Returns:
+        One ``*** Begin Patch`` envelope accepted by ``UpdateFilePatch``.
+    """
+    tail = text.splitlines()[-3:] or [""]
+    context = "\n".join(" " + line for line in tail)
+    added = "\n".join("+" + line for line in addition.splitlines())
+    return (
+        "*** Begin Patch\n"
+        f"{UPDATE_FILE_HEADER}{path}\n"
+        "@@\n"
+        f"{context}\n"
+        f"{added}\n"
+        "*** End of File\n"
+        "*** End Patch"
+    )
 
 
 class OfflineSDK:
@@ -86,8 +132,7 @@ class OfflineSDK:
             tools = [json.loads(m['content']) for m in messages[index + 1:] if m['role'] == 'tool']
             name, arguments, reply = self._author_step(text, tools)
             if name:
-                wire = next(t['function']['name'] for t in request['tools']
-                            if t['function']['name'].startswith(name.replace('.', '_') + '_'))
+                wire = _wire_for(request['tools'], name)
                 calls = [SimpleNamespace(id=f'author-call-{len(tools)}', type='function',
                     function=SimpleNamespace(name=wire, arguments=json.dumps(arguments, ensure_ascii=False)))]
         elif '[web-test:failure]' in text:
@@ -121,8 +166,7 @@ class OfflineSDK:
                 name, arguments, reply = '', {}, '离线审批后完成'
             if name:
                 # Select the public wire schema, without depending on private alias helpers.
-                wire = next(t['function']['name'] for t in request['tools']
-                            if t['function']['name'].startswith(name.replace('.', '_') + '_'))
+                wire = _wire_for(request['tools'], name)
                 calls = [SimpleNamespace(id=f'web-call-{len(tools)}', type='function',
                     function=SimpleNamespace(name=wire, arguments=json.dumps(arguments, ensure_ascii=False)))]
                 reply = ''
@@ -134,18 +178,39 @@ class OfflineSDK:
             message=SimpleNamespace(content=reply, tool_calls=calls))])
 
     def _author_step(self, text, tools):
-        """Exercise real read and write bindings with a deterministic author request."""
+        """Exercise real read and write bindings with a deterministic author request.
+
+        ``workspace.author.read`` and ``workspace.author.edit`` are native
+        produce-direct model tools now, so the script calls them directly. The
+        edit body uses only the advertised patch contract.
+        """
         if tools and tools[-1].get('status') not in (None, 'success'):
             return '', {}, '操作失败：' + str(tools[-1].get('message', tools[-1].get('error_code')))
-        if len(tools) >= 4:
-            return '', {}, '修改已保存。'
         targets = {'settings': ('characters', '角色设定已更新。'), 'world': ('W0', '主世界有固定的晨钟。'),
                    'outline': ('book', '全书主线是寻找档案室。')}
         kind = text.split('[web-test:author-', 1)[1].split(']', 1)[0]
         if kind.startswith('file-'):
             return self._author_file_step(text, kind, tools)
-        read_id = 'memory.project.read' if kind == 'note' else 'workspace.author.read'
-        write_id = 'memory.project.remember' if kind == 'note' else 'workspace.author.edit'
+        if kind == 'note':
+            return self._author_note_step(text, tools)
+        if len(tools) >= 2:
+            return '', {}, '修改已保存。'
+        item, replacement = targets[kind]
+        target = {'kind': kind, 'item_id': item}
+        if not tools:
+            return 'workspace_author_read', dict(target), ''
+        current = tools[0].get('data', tools[0])
+        return 'workspace_author_edit', {
+            **target, 'user_quote': text,
+            'edit_ref': current['edit_ref'],
+            'patch': _append_patch(current['patch_path'], current['text'], replacement),
+        }, ''
+
+    def _author_note_step(self, text, tools):
+        """Drive the deferred project-note read/write pair through the gateway."""
+        read_id, write_id = 'memory.project.read', 'memory.project.remember'
+        if len(tools) >= 4:
+            return '', {}, '笔记已保存。'
         if len(tools) in {0, 2}:
             return 'tool.search', {'query': read_id if not tools else write_id}, ''
         view = self._author_extension_view(tools[-1])
@@ -153,19 +218,11 @@ class OfflineSDK:
         def call(capability, arguments):
             return 'tool.invoke', {'capability_id': capability, 'extension_view_id': view, 'arguments': arguments}, ''
 
-        if kind == 'note':
-            if len(tools) == 1:
-                return call(read_id, {'scope': self.author_scope})
-            return call(write_id, {'kind': 'preference', 'entry_id': 'author-test',
-                     'content': '本书使用第三人称限知。', 'user_quote': text,
-                     'expected_revision': tools[1].get('data', tools[1])['revision']})
-        item, replacement = targets[kind]
-        target = {'kind': kind, 'item_id': item}
         if len(tools) == 1:
-            return call(read_id, target)
-        current = tools[1].get('data', tools[1])
-        return call(write_id, {**target, 'expected_revision': current['revision'],
-            'old_text': current['text'], 'new_text': replacement, 'user_quote': text})
+            return call(read_id, {'scope': self.author_scope})
+        return call(write_id, {'kind': 'preference', 'entry_id': 'author-test',
+                 'content': '本书使用第三人称限知。', 'user_quote': text,
+                 'expected_revision': tools[1].get('data', tools[1])['revision']})
 
     def _author_file_step(self, text, kind, tools):
         """Drive one ordinary Wiki operation through the production ToolRuntime."""
@@ -187,11 +244,15 @@ class OfflineSDK:
         else:
             current = tools[1].get('data', tools[1])
             capability = write
-            args = {'path': path, 'expected_revision': current['revision'], 'user_quote': text}
             if operation == 'edit':
-                args.update(old_text=current['text'], new_text='# 人物资料\n守门人在案房保管钥匙。')
+                args = {'path': path, 'user_quote': text,
+                        'edit_ref': current['edit_ref'],
+                        'patch': _append_patch(current['patch_path'], current['text'],
+                                               '# 人物资料\n守门人在案房保管钥匙。')}
             else:
-                args['destination'] = '资料/人物档案.md'
+                args = {'path': path, 'user_quote': text,
+                        'expected_revision': current['revision'],
+                        'destination': '资料/人物档案.md'}
         return 'tool.invoke', {'capability_id': capability, 'extension_view_id': view, 'arguments': args}, ''
 
     @staticmethod

@@ -231,6 +231,19 @@ class ToolContextPlatform(Protocol):
             ``platform.current_view`` returns the exact ToolView used to construct the current request schemas.
         """
         ...
+    @property
+    def model_view_id(self) -> str:
+        """Return the short version shown to the model for the current view.
+
+        Returns:
+            ``"v1"``, ``"v2"``, and so on for the projection's current
+            generation. The full digest stays host-side for runtime identity
+            and persistence.
+
+        Example:
+            ``platform.model_view_id == "v2"`` after the second view refresh.
+        """
+        ...
     def refresh(self) -> bool:
         """Refresh authority and report whether the visible projection changed.
 
@@ -529,7 +542,7 @@ class ProgressiveToolContext:
         """
         scope = self._state.get("active_task_id") or "__turn__"
         return {
-            "view_id": self._platform.current_view.id,
+            "view_id": self._platform.model_view_id,
             "generation": self._platform.projection.generation,
             "loaded_capabilities": list(workset.get(scope, ())),
         }

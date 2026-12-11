@@ -182,6 +182,10 @@ class ToolDefinition:
             output schema.
         schema_version: Version of the Tool schema contract; shape ``str``.
             The current default is ``"1"``.
+        model_input_schema: Optional stricter provider-facing argument
+            contract. When supplied, the model advertisement and model-request
+            validation use this schema while the runtime keeps validating the
+            broader compatibility ``input_schema``; shape ``dict | None``.
 
     Example:
         The model-facing serialization test defines a simple lookup Tool and
@@ -209,6 +213,9 @@ class ToolDefinition:
             when the output is not validated by a declared schema.
         schema_version: Version label for schema evolution; omit it to use the
             current default ``"1"``.
+        model_input_schema: Optional strict model-call contract for Tools whose
+            runtime compatibility schema must accept older persisted callers;
+            pass ``None`` when both surfaces are identical.
     """
 
     name: str
@@ -216,6 +223,7 @@ class ToolDefinition:
     input_schema: dict
     output_schema: dict | None = None
     schema_version: str = "1"
+    model_input_schema: dict | None = None
 
     def __post_init__(self):
         """Reject invalid function names and non-object input schemas.
@@ -238,6 +246,25 @@ class ToolDefinition:
             raise ValueError(f"invalid tool name: {self.name!r}")
         if self.input_schema.get("type") != "object":
             raise ValueError(f"tool {self.name!r} input_schema must have type='object'")
+        if (
+            self.model_input_schema is not None
+            and self.model_input_schema.get("type") != "object"
+        ):
+            raise ValueError(
+                f"tool {self.name!r} model_input_schema must have type='object'"
+            )
+
+    @property
+    def provider_input_schema(self) -> dict:
+        """Return the argument contract advertised to the model.
+
+        Returns:
+            The stricter ``model_input_schema`` when one is declared, otherwise
+            the runtime ``input_schema``. For the author edit Tool this is the
+            patch-only contract; for an ordinary Tool it is the same schema
+            used by runtime validation.
+        """
+        return self.model_input_schema or self.input_schema
 
     def to_openai_schema(self) -> dict:
         """Convert this definition into a provider function-tool schema.
@@ -262,7 +289,7 @@ class ToolDefinition:
             "function": {
                 "name": self.name,
                 "description": self.description,
-                "parameters": self.input_schema,
+                "parameters": self.provider_input_schema,
             },
         }
 
