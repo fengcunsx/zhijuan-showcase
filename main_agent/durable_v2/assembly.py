@@ -302,6 +302,7 @@ class MainAgentAssembly:
                 context,
                 acceptance_harness=self.acceptance_harness(),
                 input_revision_provider=self._input_revision,
+                execution_view=lambda run_id: self.subagents.control.execution_view(session_id, run_id),
             ),
             context,
             SubAgentControlBackend(self.store, context, _LazyPort(self.subagents, session_id),
@@ -361,6 +362,8 @@ class MainAgentAssembly:
         commit = ChapterCommitBackend(self.store, session_control, self, workspace)
         novel = self._backends.get('novel_commits')
         commit_binding = novel.binding(session_control.context) if novel else commit.binding()
+        if novel:
+            memory = (*memory, novel.status_binding())
         subagent_control.candidate_projection = chapter.inspect_candidate
         return BuiltinToolPlatform(
             filesystem=self._backends["filesystem"],
@@ -437,6 +440,11 @@ class _LazyPort:
                 ``control = proxy._port()``
         """
         return self._slot.for_session(self._session_id)
+
+    async def dispatch(self, attachment):
+        """Submit one scoped, transactional dispatch through the bound caller."""
+        return await self._port().spawn(task_id=attachment.task_id, definition_id=attachment.definition_id,
+            parent_agent_run_id=attachment.parent_id, dispatch=attachment)
 
     async def spawn(self, **values: Any) -> dict:
         """Forward to the bound port.
@@ -651,12 +659,13 @@ def build_assembly(
         store=store,
         model_gateway_factory=providers.main_gateway,
         summarizer_factory=providers.summarizer,
+        chapter_status=novel.model_snapshot if novel else None,
     )
     assembly.agent_factory = agent_factory(platform_factory=assembly.platform)
     assembly.attempt_factory = MainAgentAttemptFactory(
         store=store,
         agent_factory=assembly.agent_factory,
-        context_projector=SessionContextProjector(chapter_status=novel.snapshot if novel else None),
+        context_projector=SessionContextProjector(),
         project_memory_projector=providers.project_memory_projector,
         memory_scope=providers.memory_scope,
         legacy_agent_factory=agent_factory(

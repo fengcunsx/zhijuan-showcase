@@ -410,22 +410,8 @@ class ContinuationCheckpointPublisher:
                 tool_call_id=tool_call_id or None,
             )
         ]
-        status = getattr(task.status, "value", str(task.status))
-        # ``PENDING`` is not an executable state and the Session reducer
-        # intentionally rejects ``TaskPaused`` from it.  A child Tool can only
-        # reach this checkpoint after its owning task has become runnable.
-        if status in {"ready", "claimed", "running", "verifying"}:
-            drafts.append(
-                SessionEventDraft(
-                    event_type=EventType.TASK_PAUSED,
-                    payload={"reason": "permission"},
-                    actor="durable-control:child-tool",
-                    event_id=f"task-paused:{approval_id}",
-                    turn_id=str(turn_id) if turn_id else None,
-                    task_id=task_id,
-                    agent_run_id=run_id,
-                )
-            )
+        # Waiting for tool permission is an execution detail of the child Run.
+        # Preserve any independent business pause and expose the exact approval.
         self._store.sessions.event_log.append_many_participant(
             connection,
             session_id,

@@ -731,6 +731,9 @@ class _AdapterPorts:
         """Read actionable child obligations without acquiring write authority."""
         return self._port.read_child_reconciliations(child_run_id)
 
+    def validate_dispatch(self, connection, parent_id: str) -> None:
+        self._port.validate_dispatch(connection, parent_id)
+
     def mailbox_command(self, command_json: str) -> str:
         """Execute the registration's application mailbox under this Worker fence."""
         return self._port.mailbox_command(command_json, self._journal_publisher)

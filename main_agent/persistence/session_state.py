@@ -327,7 +327,7 @@ class SessionStateRepository:
                 task = state.tasks.get(approval.task_id or "")
                 valid = bool(
                     task is not None
-                    and task.status == TaskStatus.VERIFYING
+                    and task.has_candidate
                     and task.candidate_digest == grant.identity.subject_digest
                     and task.acceptance_spec.get("user_approval_required") is True
                 )
@@ -360,7 +360,7 @@ class SessionStateRepository:
                     task.task_id
                     for task in state.tasks.values()
                     if task.mode == TaskMode.READ
-                    and task.status in {TaskStatus.CLAIMED, TaskStatus.RUNNING}
+                    and task.unassigned
                 )
             ),
             unresolved_execute_task_ids=tuple(

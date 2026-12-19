@@ -954,3 +954,39 @@ def _lease_page(
         scan_limit=window.scan_limit,
         cursor_of=lambda item: (item.deadline_at_us, item.attempt_id),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class FailedOwnerChild:
+    """One direct edge awaiting cancellation, ordered by failure and unique child."""
+    owner_id: str
+    run_id: str
+    failed_at: int
+
+
+_FAILED_EDGE = """
+    FROM durable_runs AS p
+    JOIN durable_run_ownership AS o ON p.run_id=o.owner_run_id
+    WHERE p.stage='FINALIZING' AND p.verdict='FAILURE' AND o.state='LIVE'
+    AND NOT EXISTS (SELECT 1 FROM durable_cancellation_members AS m
+                    WHERE m.run_id=o.owned_run_id AND m.state='ACTIVE')
+"""
+
+
+def failed_owner_children(connection: sqlite3.Connection, *, window: ScanWindow) -> Page[FailedOwnerChild]:
+    """Scan failure obligations without traversing lineage, notifications or Wait edges."""
+    clause, params = _generation(window, version_column="p.candidacy_version")
+    rows = connection.execute(
+        f"SELECT p.run_id, o.owned_run_id, p.verdict_at_us {_FAILED_EDGE}"
+        f" AND (p.verdict_at_us,o.owned_run_id) > (?,?) AND {clause} "
+        "ORDER BY p.verdict_at_us,o.owned_run_id LIMIT ?",
+        (*_cursor_pair(window), *params, window.scan_limit))
+    return page_of(tuple(FailedOwnerChild(*row) for row in rows), scan_limit=window.scan_limit,
+                   cursor_of=lambda item: (item.failed_at, item.run_id))
+
+
+def still_owned_after_failure(connection: sqlite3.Connection, edge: FailedOwnerChild) -> bool:
+    """Recheck a scan result inside the cancellation writer's transaction."""
+    return connection.execute(f"SELECT 1 {_FAILED_EDGE}"
+        " AND p.run_id=? AND o.owned_run_id=? AND p.verdict_at_us=?",
+        (edge.owner_id, edge.run_id, edge.failed_at)).fetchone() is not None

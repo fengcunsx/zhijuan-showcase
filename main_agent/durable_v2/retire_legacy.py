@@ -77,7 +77,7 @@ REASON = "legacy_durable_run_retired"
 #: Margin between the newest legacy instant and this machine's boot (ruling Q21).
 BOOT_MARGIN_S = 300.0
 #: Task statuses whose work depended on a retired Run.
-_WORKING = frozenset({TaskStatus.CLAIMED, TaskStatus.RUNNING, TaskStatus.PAUSED})
+_WORKING = frozenset({TaskStatus.OPEN, TaskStatus.PAUSED})
 
 
 class Mode(StrEnum):

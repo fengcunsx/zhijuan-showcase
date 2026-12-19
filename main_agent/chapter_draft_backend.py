@@ -57,7 +57,7 @@ class DraftTasks(Protocol):
 class DraftProducer(Protocol):
     """Swappable candidate producer behind the existing executor lifecycle."""
 
-    async def agent_spawn(self, task_id: str, definition_id: str) -> dict: ...
+    async def agent_spawn(self, task_id: str, definition_id: str, *, _call_id: str = "") -> dict: ...
     async def agent_wait(self, agent_run_id: str, *, timeout_ms: int) -> dict: ...
 
 
@@ -143,7 +143,7 @@ class ChapterDraftBackend:
                 continue
             task = state.tasks[event.task_id]
             if origin["brief"]["chapter"] == chapter and task.status.value not in {"completed", "failed", "cancelled"}:
-                running = "若 executor 仍在运行，先 agent.stop 并用 agent.wait/result 确认终态；task.cancel 不负责停止进程。" if task.status.value == "running" else ""
+                running = "若 executor 仍在运行，先 agent.stop 并用 agent.wait/result 确认终态；task.cancel 不负责停止进程。" if task.current_run_id else ""
                 raise ExecutionPolicyError("draft_already_active",
                     f"第 {chapter} 章已有进行中的草稿任务 {task.task_id}（修改 {task.revision_count}/3）。拒绝后请用 agent.reply(revise) 转述；大改换新用 chapter.draft.restart。如需放弃该任务改写新简报，请先用 task.cancel(task_id='{task.task_id}', reason='放弃旧简报') 取消它，再确认新简报。task.cancel 是低风险元数据操作，ask 模式不需额外审批。" + running)
 
@@ -184,7 +184,7 @@ class ChapterDraftBackend:
             fenced mailbox transactions, never direct durable mutations.
         """
         return ToolBinding('chapter.draft.restart', ToolDefinition('chapter.draft.restart',
-            'Replace the executor after a recorded user rejection requesting major changes. Retain the Task and confirmed brief; attach the previous prose and exact user words. Never use agent.spawn for chapters.',
+            'Replace the executor after a recorded user rejection requesting major changes or an interrupted executor released on Turn recovery. Retain the Task and confirmed brief; attach the previous prose and exact user words. Never use agent.spawn for chapters.',
             {'type': 'object', 'properties': {'task_id': {'type': 'string'},
                 'reason': {'type': 'string', 'minLength': 1, 'maxLength': 1000}},
              'required': ['task_id', 'reason'], 'additionalProperties': False}),
@@ -232,25 +232,39 @@ class ChapterDraftBackend:
         session = self.tasks.context.session_id
         data = revision_input(self.store, session, snapshot['task_id'], snapshot['revision'])
         state = self.store.load_state(session)
-        runs = [run for run in state.agent_runs.values() if run.task_id == snapshot['task_id']]
-        if data and runs and runs[-1].agent_run_id != data.get('previous_run_id'):
+        runs = [run for run in state.agent_runs.values() if run.task_id == snapshot['task_id'] and run.agent_id == 'executor']
+        events = self.store.events(session, after_revision=snapshot['before_revision'], task_id=snapshot['task_id'])
+        dispatched = any(e.event_type == EventType.TASK_DISPATCHED and e.agent_run_id == runs[-1].agent_run_id
+                         for e in events if runs)
+        if dispatched or (data and runs and runs[-1].agent_run_id != data.get('previous_run_id')):
             return EffectVerification(VerificationState.DONE, {'task_id': snapshot['task_id'],
                 'agent_run_id': runs[-1].agent_run_id, 'revision_count': snapshot['revision'],
                 'brief_confirmation_reused': True})
-        events = self.store.events(session, after_revision=snapshot['before_revision'], task_id=snapshot['task_id'])
         return EffectVerification(VerificationState.UNKNOWN if events else VerificationState.NOT_DONE)
+
+    def _interrupted(self, task):
+        """Only an explicit host release permits restart without user rejection."""
+        if not task.unassigned:
+            return False
+        events = self.store.events(self.tasks.context.session_id, task_id=task.task_id)
+        last = next((event for event in reversed(events) if event.event_type in {
+            EventType.TASK_EXECUTION_RELEASED, EventType.TASK_DISPATCHED}), None)
+        return last is not None and last.payload.get("reason") == "owner_failed"
 
     def _restart_task(self, task_id, reason):
         session = self.tasks.context.session_id
         task = self.store.load_state(session).tasks.get(task_id)
+        if (task and self._interrupted(task) and task.created_turn_id == self.tasks.context.turn_id
+                and draft_origin(self.store, session, task_id) and reason.strip() and self.sanitize(reason) == reason):
+            return task
         if (task is None or draft_origin(self.store, session, task_id) is None
                 or not task.revision_count or task.revision_feedback.get('classification') != 'user_rejected'
-                or task.status.value not in {'ready', 'running'}):
+                or task.status.value != 'open' or task.has_candidate):
             raise ExecutionPolicyError('draft_restart_requires_rejection',
                 'Use chapter.draft.restart only after the user rejects the current candidate with major-change feedback; first request review with task.request_approval. Do not bypass the revision limit.')
         if not reason.strip() or self.sanitize(reason) != reason:
             raise ExecutionPolicyError('draft_restart_reason', 'Provide a nonempty, credential-free interpretation of the recorded user feedback.')
-        if task.status.value == 'running':
+        if task.current_run_id and revision_input(self.store, session, task_id, task.revision_count):
             record = revision_input(self.store, session, task_id, task.revision_count)
             latest = next((run for run in reversed(tuple(self.store.load_state(session).agent_runs.values())) if run.task_id == task_id and run.agent_id == 'executor'), None)
             if not record or latest is None or record.get('previous_run_id') == latest.agent_run_id:
@@ -285,12 +299,19 @@ class ChapterDraftBackend:
         state = self.store.load_state(session)
         latest = next((run for run in reversed(tuple(state.agent_runs.values())) if run.task_id == task_id and run.agent_id == 'executor'), None)
         data = revision_input(self.store, session, task_id, task.revision_count)
-        if data and latest and latest.agent_run_id != data.get('previous_run_id'):
+        interrupted = self._interrupted(task)
+        if not interrupted and data and latest and latest.agent_run_id != data.get('previous_run_id'):
             return {'task_id': task_id, 'agent_run_id': latest.agent_run_id, 'revision_count': task.revision_count,
                     'brief_confirmation_reused': True}
-        self._record_revision_input(task, reason)
-        await self._close_previous_executor(task, latest)
-        result = await self.producer.agent_spawn(task_id, 'executor')
+        if task.revision_count:
+            self._record_revision_input(task, reason)
+        if not interrupted:
+            await self._close_previous_executor(task, latest)
+            if task.current_run_id:
+                self.store.append(session, EventType.TASK_EXECUTION_RELEASED, {"reason": "replaced"},
+                    actor=HOST, turn_id=self.tasks.context.turn_id, task_id=task_id, agent_run_id=task.current_run_id)
+        kwargs = {"_call_id": _call_id} if _call_id else {}
+        result = await self.producer.agent_spawn(task_id, 'executor', **kwargs)
         return {**result, 'revision_count': task.revision_count, 'brief_confirmation_reused': True}
 
     async def _close_previous_executor(self, task, latest):
@@ -317,6 +338,10 @@ class ChapterDraftBackend:
         strings = {"type": "array", "items": string, "maxItems": 8}
         fields = {"beats": {**strings, "minItems": 1}, "point_of_view": string, "tone": string,
                   "avoid": strings, "target_chars": {"type": "integer", "minimum": 200, "maximum": 20000},
+                  "at_least_chars": {"type": "integer", "minimum": 200, "maximum": 20000,
+                                     "description": "Explicit author minimum (至少), never infer from an approximate goal."},
+                  "at_most_chars": {"type": "integer", "minimum": 200, "maximum": 20000,
+                                    "description": "Explicit author maximum (不超过). For exact counts set both limits."},
                   "consult_chapters": {"type": "array", "items": {"type": "integer", "minimum": 1}, "maxItems": 8},
                   "consult_settings": strings, "consult_characters": strings,
                   "user_requirements": strings, "suggestions": strings,
@@ -327,7 +352,7 @@ class ChapterDraftBackend:
                   "draft_references": {"type": "array", "items": {"type": "object", "properties": {"path": string, "user_quote": string}, "required": ["path", "user_quote"], "additionalProperties": False}}}
         return ToolBinding(CAPABILITY, ToolDefinition(
             name=CAPABILITY,
-            description="Start the next chapter draft. user_requirements contains EXACT quotes from actual user messages; beats/suggestions are AI proposals. premises must quote committed chapter text; consult_chapters must exist in chapters/, never drafts/. draft_references requires path plus actual user_quote explicitly saying '参考未提交草稿 drafts/...md'. For graph memory, use list_worlds to choose instructions.primary_world_id and optionally active_world_ids including the primary. Omission uses W0. This scope stays with the confirmed brief. The executor waits for review after submission. Use task.request_approval to ask the user, then agent.reply to relay the decision. For user-requested major changes use chapter.draft.restart; never reconfirm the brief. Never use agent.spawn or task.create for this workflow. No commit.",
+            description="Start the next chapter draft. user_requirements contains EXACT quotes from actual user messages; beats/suggestions are AI proposals. premises must quote committed chapter text; consult_chapters must exist in chapters/, never drafts/. draft_references requires path plus actual user_quote explicitly saying '参考未提交草稿 drafts/...md'. For graph memory, use list_worlds to choose instructions.primary_world_id and optionally active_world_ids including the primary. Omission uses W0. This scope stays with the confirmed brief. The executor waits for review after submission. Use task.request_approval to ask the user, the host relays approval automatically, use agent.reply for revision feedback. For user-requested major changes use chapter.draft.restart; never reconfirm the brief. Never use agent.spawn or task.create for this workflow. No commit.",
             input_schema={"type": "object", "properties": {"chapter": {"type": "integer", "minimum": 1, "maximum": 99999},
                           "revision_interpretation": {"type": "string", "maxLength": 1000},
                           "instructions": {"type": "object", "properties": fields, "required": ["beats", "point_of_view", "tone"], "additionalProperties": False}},
@@ -413,7 +438,9 @@ class ChapterDraftBackend:
         return tuple(words)
 
     def _snapshot(self, brief: ChapterBrief):
-        return self.workspace.snapshot(tuple(reference.path for reference in brief.draft_references))
+        snapshot = self.workspace.snapshot(tuple(reference.path for reference in brief.draft_references))
+        brief.bounds(snapshot.min_chars, snapshot.max_chars)
+        return snapshot
 
     def _confirmed(self, brief, snapshot):
         state = self.store.load_state(self.tasks.context.session_id)
@@ -440,7 +467,7 @@ class ChapterDraftBackend:
                                     summary="Reuse the exact host-confirmed chapter brief and unchanged inputs; candidate still requires user approval",
                                     assessment_fingerprint=content_digest({"brief": brief.to_dict(), "inputs": snapshot.digest}))
         return ActionAssessment(effects=frozenset({"metadata", "execute"}), risk_level="high",
-                                reversibility="reversible", summary=brief.render(snapshot.max_chars),
+                                reversibility="reversible", summary=brief.render(snapshot.max_chars, snapshot.min_chars),
                                 assessment_fingerprint=content_digest({"brief": brief.to_dict(), "inputs": snapshot.digest}))
 
     async def start(self, chapter: int, instructions: Mapping[str, Any], revision_interpretation: str = "") -> dict:
@@ -474,9 +501,9 @@ class ChapterDraftBackend:
                           turn_id=context.turn_id, task_id=payload["task_id"],
                           event_id=f"draft-created:{context.session_id}:{payload['task_id']}")
         task = self.store.load_state(context.session_id).tasks[payload["task_id"]]
-        if task.status.value != "pending":
+        if not task.unassigned:
             runs = self.store.load_state(context.session_id).agent_runs.values()
-            existing = next((run for run in runs if run.task_id == task.task_id), None)
+            existing = next((run for run in runs if run.task_id == task.task_id and run.agent_id == "executor"), None)
             if existing is not None:
                 return {"task_id": task.task_id, "agent_run_id": existing.agent_run_id, "status": existing.status}
             raise ExecutionPolicyError("draft_already_started", "This brief already has a Task; inspect task.get and resume its existing run instead of starting another")
@@ -488,7 +515,7 @@ class ChapterDraftBackend:
         context = self.tasks.context
         state = self.store.load_state(context.session_id)
         task = confirmed[-1]
-        runs = [run for run in state.agent_runs.values() if run.task_id == task.task_id]
+        runs = [run for run in state.agent_runs.values() if run.task_id == task.task_id and run.agent_id == "executor"]
         latest = runs[-1] if runs else None
         if task.revision_count:
             raise ExecutionPolicyError('draft_revision_use_reply',
@@ -509,7 +536,7 @@ class ChapterDraftBackend:
         events = self.store.events(context.session_id, task_id=task.task_id)
         previous = [event.payload["candidate"] for event in events if event.event_type == EventType.TASK_CANDIDATE_SUBMITTED][-1]
         reports = host_records(self.store, context.session_id, task.task_id, "chapter-draft-review")
-        latest = next((run for run in reversed(tuple(self.store.load_state(context.session_id).agent_runs.values())) if run.task_id == task.task_id), None)
+        latest = next((run for run in reversed(tuple(self.store.load_state(context.session_id).agent_runs.values())) if run.task_id == task.task_id and run.agent_id == "executor"), None)
         data = {"previous_run_id": latest.agent_run_id if latest else None, "revision_count": task.revision_count,
                 "user_words": rejected_user_words(self.store, context.session_id, task.task_id, task.revision_feedback),
                 "revision_reason": task.revision_feedback["reason"],
@@ -536,7 +563,7 @@ class ChapterDraftBackend:
 
     def _task_payload(self, brief, snapshot) -> dict:
         context = self.tasks.context
-        spec = draft_spec(brief, snapshot.max_chars)
+        spec = draft_spec(brief, snapshot.max_chars, snapshot.min_chars)
         artifacts = ({"kind": "chapter_brief", "content": brief.to_dict()},
                      {"kind": "user_words", "turns": self._user_words(), "max_turns": USER_TURNS, "max_chars": USER_CHARS})
         writing_time = self.reviewer.writing_context(brief.chapter) if self.reviewer else self.workspace.story_anchor(brief.chapter).context("未提供系统日期")
@@ -552,7 +579,7 @@ class ChapterDraftBackend:
                 "subagent.submit_result with payload containing changes:[], checks:[], chapter (integer), title, text (plain prose), "
                 "summary and next_plan (strings). Revision feedback overrides earlier intent where the user requests a change; "
                 "revise the attached previous candidate, preserve user_words verbatim, and distinguish MainAgent interpretation. "
-                "Do not write files, approve, commit, or invent hashes.\n" + brief.render(snapshot.max_chars)
+                "Do not write files, approve, commit, or invent hashes.\n" + brief.render(snapshot.max_chars, snapshot.min_chars)
                 + "\n最近揭示的故事日期与系统日期（不可混用）：" + json.dumps(writing_time, ensure_ascii=False))
         return {"task_id": task_id, "created_turn_id": context.turn_id, "goal": goal, "mode": "execute",
                 "required_capabilities": sorted(self.capabilities), "read_set": [{"resource": scope} for scope in self.workspace.read_scopes(tuple(reference.path for reference in brief.draft_references))],
@@ -573,7 +600,7 @@ class ChapterDraftBackend:
         context = self.tasks.context
         origin = draft_origin(self.store, context.session_id, task_id)
         task = self.store.load_state(context.session_id).tasks[task_id]
-        if origin is None or not task.candidate or task.status.value != "verifying":
+        if origin is None or not task.candidate or not task.has_candidate:
             return {}
         if self.reviewer and soft_evidence(self.store, context.session_id, task_id, task.candidate_digest) is None:
             await self._evaluate_soft(task, origin)
@@ -589,7 +616,13 @@ class ChapterDraftBackend:
             self._publish_record(task.task_id, "chapter-draft-soft-start", {"candidate_digest": task.candidate_digest}, task.candidate_digest)
             candidate = CandidateEnvelope(**dict(task.candidate))
             assert self.reviewer is not None
-            result = await self.reviewer.evaluate(chapter_payload(candidate), origin["brief"], candidate.digest)
+            words = next((item["turns"] for item in origin.get("input_artifacts", ())
+                          if item.get("kind") == "user_words"), ())
+            revision = revision_input(self.store, context.session_id, task.task_id, task.revision_count) or {}
+            intent = {**origin["brief"], "author_turns": words,
+                      "revision_words": revision.get("user_words", ""),
+                      "revision_feedback": dict(task.revision_feedback or {})}
+            result = await self.reviewer.evaluate(chapter_payload(candidate), intent, candidate.digest)
         self._publish_record(task.task_id, "chapter-draft-soft", result, task.candidate_digest)
 
     def _publish_record(self, task_id: str, kind: str, data: Mapping[str, Any], identity: str) -> None:
@@ -620,7 +653,7 @@ class ChapterDraftBackend:
         if origin is None:
             return {}
         task = self.store.load_state(context.session_id).tasks[task_id]
-        if not task.candidate or task.status.value != "verifying":
+        if not task.candidate or not task.has_candidate:
             return {}
         candidate = CandidateEnvelope(**dict(task.candidate))
         result = self.tasks.task_verify(task_id)

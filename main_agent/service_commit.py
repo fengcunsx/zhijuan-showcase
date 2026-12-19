@@ -121,7 +121,7 @@ class CanonicalServiceCoordinator:
             raise RuntimeError("canonical service is unavailable")
         state = self.store.load_state(session_id)
         task = state.tasks.get(task_id)
-        if task is None or task.mode.value != "service" or task.status != TaskStatus.READY:
+        if task is None or task.mode.value != "service" or not task.unassigned:
             raise RuntimeError("service Task is missing or not ready")
         incomplete = [
             dependency
@@ -154,20 +154,6 @@ class CanonicalServiceCoordinator:
         self.store.append_many(
             session_id,
             (
-                SessionEventDraft(
-                    EventType.TASK_CLAIMED,
-                    {"assignee": service_id},
-                    "turn-coordinator",
-                    event_id=f"{event_prefix}:claimed",
-                    **common,
-                ),
-                SessionEventDraft(
-                    EventType.TASK_STARTED,
-                    {},
-                    "turn-coordinator",
-                    event_id=f"{event_prefix}:started",
-                    **common,
-                ),
                 SessionEventDraft(
                     EventType.TASK_ATTEMPT_STARTED,
                     {},
@@ -220,7 +206,7 @@ class CanonicalServiceCoordinator:
 
         state = self.store.load_state(session_id)
         task = state.tasks.get(task_id)
-        if task is None or task.mode.value != "service" or task.status != TaskStatus.VERIFYING:
+        if task is None or task.mode.value != "service" or not task.has_candidate:
             raise RuntimeError("service Task is missing or not awaiting accepted execution")
         accepted = any(
             record.task_id == task_id
@@ -300,7 +286,7 @@ class CanonicalServiceCoordinator:
 
         state = self.store.load_state(session_id)
         for task in tuple(state.tasks.values()):
-            if task.mode.value != "service" or task.status != TaskStatus.VERIFYING:
+            if task.mode.value != "service" or not task.has_candidate:
                 continue
             accepted = any(
                 record.task_id == task.task_id

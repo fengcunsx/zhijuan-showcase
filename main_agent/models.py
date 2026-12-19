@@ -87,17 +87,8 @@ class TaskMode(StrEnum):
 
 
 class TaskStatus(StrEnum):
-    """Durable lifecycle state for a supervised cross-turn unit of work.
-
-    Example:
-        The outline task moves from ``PENDING`` to ``READY`` after its dependency
-        is met, then to ``RUNNING`` while the worker drafts a candidate.
-    """
-    PENDING = "pending"
-    READY = "ready"
-    CLAIMED = "claimed"
-    RUNNING = "running"
-    VERIFYING = "verifying"
+    """Business disposition of work within one Turn. Execution belongs to Run."""
+    OPEN = "open"
     PAUSED = "paused"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -421,90 +412,21 @@ Args:
 
 @dataclass
 class TaskRecord:
-    """Cross-turn unit of work supervised by the MainAgent runtime.
+    """Business work created by one Turn, reconstructed from Session events.
 
-    Task records carry enough scope, dependency, resource, artifact, and
-    acceptance metadata to recover work without inheriting the parent
-    transcript.  ``candidate`` is proposed work; completion is established
-    separately through an accepted evidence record.
+    OPEN covers unassigned work, an active executor and a submitted candidate.
+    A candidate may coexist with an executor waiting for a review decision.
+    Only the bound current_run_id can publish a new execution result. Read
+    Run stage and verdict through the durable reader. PAUSED is an explicit
+    business hold. Terminal outcomes have no current execution.
 
-Attributes:
-    task_id: ``str`` Shape: ``str``; example value shape: ``"task-outline-50"``.
-    session_id: ``str`` Shape: ``str``; example value shape: ``"session-novel-17"``.
-    created_turn_id: ``str`` Shape: ``str``; example value shape: ``"turn-outline-50"``.
-    goal: ``str`` Shape: ``str``; example value shape: ``"整理并写入第50章大纲"``.
-    mode: ``TaskMode`` Shape: ``TaskMode``; example value shape: ``TaskMode.EXECUTE``.
-    created_at: ``str`` Shape: ``str``; example value shape: ``"2026-10-08T09:01:00+08:00"``.
-    updated_at: ``str`` Shape: ``str``; example value shape: ``"2026-10-08T09:02:00+08:00"``.
-    status: ``TaskStatus`` Shape: ``TaskStatus``; example value shape: ``TaskStatus.READY``.
-    last_touched_turn_id: ``str | None``; ``None`` in this newly READY Task until a later turn touches it.
-    touched_turn_ids: ``tuple[str, ...]``; ``()`` before any later turn touches this Task.
-    parent_task_id: ``str | None`` Shape: ``str | None``; example value shape: ``None``.
-    dependencies: ``tuple[str, ...]``; ``()`` because this initial task reads the chapter directly rather than waiting on a child Task.
-    assignee: ``str | None``; ``None`` until the supervisor claims the ready Task.
-    input_artifact_ids: ``tuple[str, ...]``; ``()`` before the outline worker publishes or attaches a captured source artifact.
-    output_artifact_ids: ``tuple[str, ...]`` Shape: ``tuple[str, ...]``; example value shape: ``()``.
-    required_capabilities: ``tuple[str, ...]``; the outline-writing worker needs ``("fs.read", "fs.write")``.
-    read_set: Resources and exact revisions observed by the worker; it is empty before the outline worker reads the chapter source.
-    write_set: ``tuple[dict[str, Any], ...]`` Shape: ``tuple[dict[str, Any], ...]``; example value shape: ``({"resource": "outline.md", "operation": "replace"},)``.
-    input_revision: Revision identity of the input snapshot used for stale-input checks; it remains ``None`` until the worker captures its read set.
-    isolation: ``str`` Shape: ``str``; example value shape: ``"shared_read"``.
-    idempotency_key: ``str | None``; ``None`` until the chapter write is issued with an idempotency key.
-    acceptance_spec: ``dict[str, Any]`` Shape: ``dict[str, Any]``; example value shape: ``{"checks": [{"id": "chapter-50-events-covered", "required": True}], "required_outputs": ["outline.md"]}``.
-    acceptance_spec_digest: Canonical digest of ``acceptance_spec`` computed with ``content_digest`` when the Task is created.
-    attempt_count: ``int``; ``0`` on the newly READY Task, before a worker attempt starts.
-    revision_count: ``int`` Shape: ``int``; example value shape: ``0``.
-    candidate: ``dict[str, Any] | None``; ``None`` in the READY example; after submission it can reference ``artifact-outline-v1`` and summarize the chapter's three key turns.
-    candidate_digest: Digest of the submitted candidate; ``None`` until the outline worker publishes that candidate.
-    acceptance_report: ``dict[str, Any] | None`` Shape: ``dict[str, Any] | None``; example value shape: ``None``.
-    acceptance_report_digest: ``str | None`` Shape: ``str | None``; example value shape: ``None``.
-    revision_feedback: ``dict[str, Any] | None`` Shape: ``dict[str, Any] | None``; example value shape: ``None``.
-    error: ``dict[str, Any] | None`` Shape: ``dict[str, Any] | None``; example value shape: ``None``.
-    terminal_reason: ``str`` Shape: ``str``; example value shape: ``""``.
-    paused_from_status: ``TaskStatus | None``; ``None`` while READY; an approval pause records the prior status here for later resume.
-
-Example:
-    ``from main_agent.acceptance import content_digest``
-    ``acceptance_spec = {"checks": [{"id": "chapter-50-events-covered", "required": True}], "required_outputs": ["outline.md"]}``
-    This READY Task has a reproducible acceptance-spec digest; its read revision is not captured and its candidate remains ``None`` until the worker reads and submits work.
-    The candidate remains proposed work until its acceptance evidence is recorded.
-
-Args:
-    task_id: ``str``; for example: ``task_id="task-outline-50"``.
-    session_id: ``str``; for example: ``session_id="session-novel-17"``.
-    created_turn_id: ``str``; for example: ``created_turn_id="turn-outline-50"``.
-    goal: ``str``; for example: ``goal="整理并写入第50章大纲"``.
-    mode: ``TaskMode``; for example: ``mode=TaskMode.EXECUTE``.
-    created_at: ``str``; for example: ``created_at="2026-10-08T09:01:00+08:00"``.
-    updated_at: ``str``; for example: ``updated_at="2026-10-08T09:02:00+08:00"``.
-    status: ``TaskStatus``; for example: ``status=TaskStatus.READY``.
-    last_touched_turn_id: ``str | None``; ``None`` on creation, then the latest turn ID after a ``TASK_TOUCHED`` event.
-    touched_turn_ids: ``tuple[str, ...]``; initially ``()``, then the ordered set of turns that revisit this Task.
-    parent_task_id: ``str | None``; for example: ``parent_task_id=None``.
-    dependencies: ``tuple[str, ...]``; empty when the Task has no child-Task prerequisite, as in the outline example.
-    assignee: ``str | None``; ``None`` before claim; the supervisor fills it with the worker ID on ``TASK_CLAIMED``.
-    input_artifact_ids: ``tuple[str, ...]``; initially ``()``, then IDs of source artifacts attached for the worker.
-    output_artifact_ids: ``tuple[str, ...]``; for example: ``output_artifact_ids=()``.
-    required_capabilities: ``tuple[str, ...]``; the outline writer needs ``("fs.read", "fs.write")``.
-    read_set: Resource/revision pairs captured by the worker; it is initially empty and is populated when the chapter source is read.
-    write_set: ``tuple[dict[str, Any], ...]``; for example: ``write_set=({"resource": "outline.md", "operation": "replace"},)``.
-    input_revision: Captured input revision used to detect stale work; it is ``None`` before the first read.
-    isolation: ``str``; for example: ``isolation="shared_read"``.
-    idempotency_key: ``str | None``; set it when issuing the corresponding chapter write; it is not needed while the Task is only READY.
-    acceptance_spec: ``dict[str, Any]``; for example: ``acceptance_spec={"checks": [{"id": "chapter-50-events-covered", "required": True}], "required_outputs": ["outline.md"]}``.
-    acceptance_spec_digest: Digest of the canonical acceptance specification; use ``content_digest(acceptance_spec)`` rather than a hand-written label.
-    attempt_count: ``int``; ``0`` before a worker attempt, then incremented as work is claimed and started.
-    revision_count: ``int``; for example: ``revision_count=0``.
-    candidate: ``dict[str, Any] | None``; ``None`` until candidate submission; an outline candidate can then reference ``artifact-outline-v1``.
-    candidate_digest: Digest of the exact candidate after submission; it is ``None`` before the outline artifact is produced.
-    acceptance_report: ``dict[str, Any] | None``; for example: ``acceptance_report=None``.
-    acceptance_report_digest: ``str | None``; for example: ``acceptance_report_digest=None``.
-    revision_feedback: ``dict[str, Any] | None``; for example: ``revision_feedback=None``.
-    error: ``dict[str, Any] | None``; for example: ``error=None``.
-    terminal_reason: ``str``; for example: ``terminal_reason=""``.
-    paused_from_status: ``TaskStatus | None``; ``None`` until the Task pauses; an approval pause records the status from which it must resume.
+    Attributes:
+        created_turn_id: Owning Turn for admission and cancellation.
+        current_run_id: Current delegated executor, independent of coordinating Runs.
+        attempt_count: Business dispatches, independent of Worker retries.
+        revision_count: User-requested changes, retained across dispatches.
+        candidate_digest: Exact content identity for acceptance and approval.
     """
-
     task_id: str
     session_id: str
     created_turn_id: str
@@ -512,12 +434,12 @@ Args:
     mode: TaskMode
     created_at: str
     updated_at: str
-    status: TaskStatus = TaskStatus.PENDING
+    status: TaskStatus = TaskStatus.OPEN
     last_touched_turn_id: str | None = None
     touched_turn_ids: tuple[str, ...] = ()
     parent_task_id: str | None = None
     dependencies: tuple[str, ...] = ()
-    assignee: str | None = None
+    current_run_id: str | None = None
     input_artifact_ids: tuple[str, ...] = ()
     output_artifact_ids: tuple[str, ...] = ()
     required_capabilities: tuple[str, ...] = ()
@@ -537,7 +459,21 @@ Args:
     revision_feedback: dict[str, Any] | None = None
     error: dict[str, Any] | None = None
     terminal_reason: str = ""
-    paused_from_status: TaskStatus | None = None
+
+    @property
+    def has_candidate(self) -> bool:
+        """Return whether an open task has a current candidate for acceptance."""
+        return self.status is TaskStatus.OPEN and self.candidate is not None and bool(self.candidate_digest)
+
+    @property
+    def unassigned(self) -> bool:
+        """Check local eligibility only. Dependencies and budgets are checked at dispatch."""
+        return self.status is TaskStatus.OPEN and not self.current_run_id and self.candidate is None
+
+    @property
+    def active(self) -> bool:
+        return self.status in {TaskStatus.OPEN, TaskStatus.PAUSED}
+
 
 
 @dataclass
@@ -1117,18 +1053,21 @@ def _restore_record(cls: type[_RecordT], payload: Mapping[str, Any]) -> _RecordT
     Returns:
         Instance of ``cls`` with enum and tuple fields restored. Shape: the
         requested record type; the example restores ``TaskRecord.status`` to
-        ``TaskStatus.READY`` and capabilities to a tuple.
+        ``TaskStatus.OPEN`` and capabilities to a tuple.
 
     Example:
         ``task = _restore_record(TaskRecord, task_payload)``
         Use this while rebuilding the task map from a saved session snapshot.
     """
     data = dict(payload)
+    if cls is TaskRecord:
+        data.pop("assignee", None)
+        data.pop("paused_from_status", None)
+        if data.get("status") in {"pending", "ready", "claimed", "running", "verifying"}:
+            data["status"] = "open"
     for name, enum_cls in _ENUM_FIELDS.get(cls, {}).items():
         if name in data:
             data[name] = enum_cls(data[name])
-    if cls is TaskRecord and data.get("paused_from_status") is not None:
-        data["paused_from_status"] = TaskStatus(data["paused_from_status"])
     tuple_fields = {
         MainSession: ("active_goal_ids", "active_skill_digests"),
         TurnRecord: ("touched_task_ids", "agent_run_ids"),
@@ -1198,7 +1137,7 @@ def state_from_dict(payload: Mapping[str, Any]) -> SessionState:
         Reconstructed ``SessionState`` with record maps keyed by stable IDs and
         enum/tuple fields restored to typed values. Shape: ``SessionState``; the
         example task is accessible at ``state.tasks["task-outline-50"]`` with
-        ``status is TaskStatus.READY``.
+        ``status is TaskStatus.OPEN``.
 
     Raises:
         ValueError: If the snapshot schema version is unsupported.
@@ -1210,7 +1149,7 @@ def state_from_dict(payload: Mapping[str, Any]) -> SessionState:
     """
     if int(payload.get("schema_version", 0)) != 1:
         raise ValueError("unsupported SessionState schema version")
-    return SessionState(
+    state = SessionState(
         session=_restore_record(MainSession, payload["session"]),
         turns={key: _restore_record(TurnRecord, value) for key, value in payload.get("turns", {}).items()},
         messages={key: _restore_record(MessageRecord, value) for key, value in payload.get("messages", {}).items()},
@@ -1227,3 +1166,13 @@ def state_from_dict(payload: Mapping[str, Any]) -> SessionState:
             for key, value in payload.get("effect_decisions", {}).items()
         },
     )
+    # Only old snapshots lack a binding key. Never resurrect an explicit release.
+    for key, saved in payload.get("tasks", {}).items():
+        task = state.tasks[key]
+        if "current_run_id" in saved or not task.active:
+            continue
+        possible = [r.agent_run_id for r in state.agent_runs.values()
+                    if r.task_id == key and r.agent_id != "main-agent" and r.status == "running"]
+        if len(possible) == 1:
+            task.current_run_id = possible[0]
+    return state

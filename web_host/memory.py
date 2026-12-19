@@ -213,7 +213,7 @@ class WorkspaceMemory:
             for edge in relation_groups.get(direction, ()) or ():
                 relations.append({
                     "uid": str(edge.get("uid") or ""),
-                    "name": str(edge.get("target") or edge.get("source") or ""),
+                    "name": str(edge.get("target" if direction == "outgoing" else "source") or ""),
                     "type": direction,
                     "relation": str(edge.get("relation") or ""),
                 })

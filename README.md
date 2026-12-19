@@ -8,6 +8,12 @@
 
 [安装与试用](#安装与试用) · [在线演示](https://fengcunsx.github.io/zhijuan-showcase/) · [产品展示](#产品展示) · [织卷如何工作](#织卷如何工作) · [English](README.en.md)
 
+**[▶ 观看 89 秒实录 ·《雾港来信》从共创、审稿到入库](https://fengcunsx.github.io/zhijuan-showcase/zhijuan-demo.mp4)**
+
+录制于 alpha.4，含中文旁白和字幕。
+
+[下载 Windows 版](https://github.com/fengcunsx/zhijuan-showcase/releases/download/v0.3.0-alpha.5/Zhijuan-Windows.zip) · [v0.3.0-alpha.5](https://github.com/fengcunsx/zhijuan-showcase/releases/tag/v0.3.0-alpha.5)
+
 </div>
 
 ## 产品展示
@@ -16,7 +22,7 @@
 
 **审阅章节草稿。** 写作 Agent 提交草稿后，作者可以查看正文，批准入库或要求修改。
 
-![织卷写作工作台显示待审阅的章节草稿和审批操作](assets/readme/chapter-review.png)
+[![织卷写作工作台显示待审阅的章节草稿和审批操作](assets/readme/chapter-review.png)](https://fengcunsx.github.io/zhijuan-showcase/zhijuan-demo.mp4)
 
 **查看章节入库和记忆更新。** 作者批准后，织卷保存确认的正文。左侧的变更记录列出本章提取的人物、地点、事件和关系，底部显示章节已入库。
 
@@ -45,7 +51,7 @@
 
 织卷以本地单用户应用运行。源码包含写作台、Agent 运行时、持久化执行引擎和 Graph / Wiki 记忆。
 
-- **下载 Windows 试用包**，预构建网页已随包提供。解压后运行 `Start-Zhijuan.cmd`。 [Windows 下载](https://github.com/fengcunsx/zhijuan-showcase/releases)
+- **下载 Windows 试用包**，预构建网页已随包提供。解压后运行 `Start-Zhijuan.cmd`。 [Windows 下载](https://github.com/fengcunsx/zhijuan-showcase/releases/download/v0.3.0-alpha.5/Zhijuan-Windows.zip)
 - **从源码启动写作台**，按上手指南安装 Python 与网页依赖，配置模型和本地 Neo4j。 [安装与配置](guides/getting-started.md)
 - **先试用界面**，在线演示可直接打开，本地测试宿主提供无需模型凭据的交互体验。 [无需凭据试用](guides/getting-started.md#无需凭据试用)
 

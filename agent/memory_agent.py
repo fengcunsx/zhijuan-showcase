@@ -44,7 +44,7 @@ from agent.tools import (
 )
 from agent.react_agent import ReactAgent
 from agent.hooks import Directive, HookCtx
-from agent.graph_tools import GraphToolLayer, ENTITY_TYPES
+from agent.graph_tools import GraphToolLayer, ENTITY_TYPES, RELATION_TYPES
 from agent.memory_collision import (
     COLLISION_DEFERRED,
     COLLISION_NONMATCH,
@@ -86,6 +86,7 @@ EXTRACT_SYSTEM = """你是专职记忆抽取 agent。任务：把当前章节**�
 只抽取已发生的，不抽伏笔/未来计划。一个人物跨世界仍默认是同一个实体；属性、关系、事件必须归到发生的世界。
 
 # 工作流（严格按此三步）
+关系登记后按顺序编号 R1、R2……。若查图发现盘点错误，调用 revise_inventory 修正清单或说明撤回依据。清单修正不会修改图，仍需核实关系已落库。
 1. 【盘点】先通读全章，调用一次 record_inventory 登记本章**应建节点的具名实体**（surface=文中称呼, type,
    alignment=new/existing；existing 必须给 existing_ref=uid 或规范名；事件只放 events，不放 entities）、
    关系（subj, rel, obj）、事件，以及**已有实体在本章发生的状态变化**（updates），并标出各项发生的 world_id。
@@ -177,10 +178,64 @@ EXTRACT_SYSTEM = """你是专职记忆抽取 agent。任务：把当前章节**�
 """
 
 
+def _relation_ids(rows):
+    """Number append-only slots, including withdrawn ones, within this chapter."""
+    return [f"R{i}" for i, _ in enumerate(rows, 1)]
+
+
+def _make_revise_inventory(controller):
+    """Correct a planned edge only. Graph writes and coverage checks stay independent."""
+    def revise_inventory(inventory_id, reason, relation=None, withdraw=False, subj=None, obj=None):
+        inventory = controller()
+        state = inventory.state
+        rows = state.get("pending", {}).get("relations", [])
+        ids = _relation_ids(rows)
+        if inventory_id not in ids or not reason.strip():
+            return {"ok": False, "message": "请提供本章清单关系编号和原文依据。"}
+        index = ids.index(inventory_id)
+        original = rows[index]
+        if original.get("withdrawn") or (withdraw and any((relation, subj, obj))):
+            return {"ok": False, "message": "已撤回项不可修改，撤回时不可同时指定新关系。"}
+        corrected = dict(original)
+        if withdraw:
+            corrected["withdrawn"] = True
+        else:
+            for key, value in (("rel", relation), ("subj", subj), ("obj", obj)):
+                if value is not None:
+                    corrected[key] = value.strip()
+            if (corrected == original or corrected.get("rel") not in RELATION_TYPES
+                    or not corrected.get("subj") or not corrected.get("obj")):
+                return {"ok": False, "message": "请提供有变化的有效关系，或明确撤回。"}
+        corrected = inventory.prepare_revision(corrected)
+        if not withdraw and all(corrected[k] == original[k] for k in ("subj", "obj", "rel")):
+            return {"ok": False, "message": "对齐规范名后关系未改变。"}
+        change = {"inventory_id": inventory_id, "before": dict(original),
+                  "after": dict(corrected), "reason": reason.strip()}
+        state.setdefault("inventory_revisions", []).append(change)
+        rows[index] = corrected
+        return {"ok": True, "graph_written": False, **change}
+
+    return ToolBinding(
+        capability_id="memory.inventory.revise",
+        definition=ToolDefinition("revise_inventory",
+            "查图后发现关系盘点有误，用编号修正端点或类型，或给出原文依据撤回误提。只改计划，不能删除图事实或代替写入。修正后仍会查图验收。",
+            {"type": "object", "additionalProperties": False, "required": ["inventory_id", "reason"],
+             "properties": {"inventory_id": {"type": "string"}, "reason": {"type": "string", "maxLength": 500},
+                            "relation": {"type": "string", "enum": RELATION_TYPES}, "withdraw": {"type": "boolean"},
+                            "subj": {"type": "string"}, "obj": {"type": "string"}}}),
+        handler=revise_inventory,
+        policy=ToolPolicy(possible_effects=frozenset({"metadata"}), resource_domains=frozenset({"runtime_metadata"}),
+                          default_risk="low", reversibility="reversible"),
+        provider="memory_agent",
+    )
+
+
 def _make_record_inventory(controller, *, mode, sentence_evidence=False):
     """Bind the mode's coverage-only metadata tool to its chapter controller."""
     def record_inventory(entities=None, relations=None, events=None, updates=None):
-        return controller().record(entities, relations, events, updates)
+        inventory = controller()
+        result = inventory.record(entities, relations, events, updates)
+        return {**result, "relation_ids": _relation_ids(inventory.state["pending"]["relations"])}
 
     return ToolBinding(
         capability_id="memory.inventory.record",
@@ -435,6 +490,7 @@ class MemoryAgent(ReactAgent):
             self.layer.inventory_aliases)
         self.layer.capabilities.register(_make_record_inventory(
             lambda: self.inventory_controller, mode=self.inventory_mode, sentence_evidence=sentence_evidence))
+        self.layer.capabilities.register(_make_revise_inventory(lambda: self.inventory_controller))
         if self.inventory_mode == InventoryMode.SPLIT:
             self.layer.capabilities.register(_make_record_entities(lambda: self.inventory_controller, sentence_evidence))
         if self.enable_collision_tools:
@@ -2381,10 +2437,12 @@ class MemoryAgent(ReactAgent):
         """
 
         missing, unverifiable = [], []
-        for item in pending.get("relations", []):
+        for index, item in enumerate(pending.get("relations", []), 1):
+            if item.get("withdrawn"):
+                continue
             subj, obj = item.get("subj"), item.get("obj")
             relation = item.get("rel") or None
-            label = f'{subj} -{item.get("rel", "?")}-> {obj}'
+            label = f'R{index} {subj} -{item.get("rel", "?")}-> {obj}'
             if "covered_uid" in item:
                 if not self._bound_coverage_uid(item, "fact"):
                     missing.append(label)
@@ -2555,7 +2613,7 @@ class MemoryAgent(ReactAgent):
             )
         if missing_relations:
             parts.append(
-                f"未落库关系（需 add_fact，关系类型必须与清单一致）：{missing_relations}"
+                f"未落库关系（先查图。若盘点错误，用 revise_inventory 按 R 编号修正或说明撤回依据；若已写入正确关系，只修正清单，禁止为通过验收补写错误边。否则用 add_fact）：{missing_relations}"
             )
         if missing_events:
             parts.append(f"未落库事件（需 create_event）：{missing_events}")
@@ -2757,6 +2815,7 @@ class MemoryAgent(ReactAgent):
             "operation_audit": operations,
             "gate_retries": self._gate_retries,
             "coverage_gaps": dict(self.state.get("coverage_gaps") or {}),
+            "inventory_revisions": list(self.state.get("inventory_revisions") or []),
             "collision_candidates": list(self.state.get("collision_candidates") or []),
             "collision_gaps": dict(self.state.get("collision_gaps") or {}),
             "collision_scan_errors": list(self.state.get("collision_scan_errors") or []),

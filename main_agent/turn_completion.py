@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from typing import Callable
 from uuid import uuid4
 
 from agent.agent_types import AgentResult
@@ -72,6 +73,7 @@ class TurnCompletionService:
         services: CanonicalServiceCoordinator,
         approval_preview: ApprovalPreviewPort | None = None,
         effect_approval: EffectApprovalSource | None = None,
+        approval_reply: Callable[[str, str], str | None] | None = None,
     ) -> None:
         """Initialize instance state and validate constructor inputs.
 
@@ -90,6 +92,12 @@ Example:
         self.services = services
         self.approval_preview = approval_preview
         self.effect_approval = effect_approval
+        self.approval_reply = approval_reply
+
+    def _author_reply(self, session: str, turn: str, result: AgentResult) -> AgentResult:
+        """Use one host acknowledgement for both the persisted and returned reply."""
+        content = self.approval_reply(session, turn) if self.approval_reply else None
+        return replace(result, answer=content) if content else result
 
     async def finish_started(
         self,
@@ -125,6 +133,8 @@ Example:
             task_id=task_id,
         )
         decision = self._decide_started_completion(session_id, result)
+        if decision.branch == "reply":
+            result = self._author_reply(session_id, turn_id, result)
         reply_id = self._persist_started_completion(
             session_id,
             turn_id,
@@ -459,6 +469,7 @@ Example:
                 active_task_ids=active,
                 error=self._error(result),
             )
+        result = self._author_reply(session_id, turn_id, result)
         return self._finish_and_commit_reply(
             session_id,
             turn_id,

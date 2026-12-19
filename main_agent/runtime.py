@@ -378,7 +378,7 @@ class TurnCoordinator:
         stopped = self._stopped_question_turn(state, turn_id)
         if stopped is not None:
             return stopped
-        outcome = await self.recovery.recover(session_id, turn_id)
+        outcome = await self.recovery.recover(session_id, turn_id, on_continue=self._release_interrupted)
         if outcome.result is not None:
             return outcome.result
         if outcome.resumed_main is not None:
@@ -448,8 +448,8 @@ class TurnCoordinator:
     def end_failed_turn(self, session_id: str, turn_id: str) -> None:
         """End the author's current failed Turn after rechecking its blockers.
 
-        The session event releases the active-Turn pointer. This action does
-        not cancel Runs or settle approvals, Tasks or uncertain effects.
+        Cancel unfinished Tasks in the same batch that releases the Turn.
+        Live Runs, unresolved approvals and uncertain effects still block closure.
 
         Raises:
             ValueError: The requested Turn is stale or still owns unfinished work.
@@ -461,11 +461,50 @@ class TurnCoordinator:
         failure = self._recovery_status_dict(state, turn_id, expected_phase=None).get("failure")
         if not failure or not failure["can_end"]:
             raise ValueError("当前轮次还有未完成事项，暂时无法结束。")
-        self.store.append(
-            session_id, EventType.TURN_FINISHED, {"status": TurnStatus.FAILED.value},
-            actor=f"principal:{state.session.principal_id}", turn_id=turn_id,
-            expected_revision=state.session.event_revision,
-        )
+        actor = f"principal:{state.session.principal_id}"
+        batch = [
+            SessionEventDraft(EventType.TASK_CANCELLED, {"reason": "user_ended_failed_turn"},
+                              actor=actor, turn_id=turn_id, task_id=task.task_id)
+            for task in state.tasks.values() if task.active and task.created_turn_id == turn_id
+        ]
+        batch.append(SessionEventDraft(EventType.TURN_FINISHED, {"status": TurnStatus.FAILED.value},
+                                       actor=actor, turn_id=turn_id))
+        self.store.append_many(session_id, tuple(batch), expected_revision=state.session.event_revision)
+
+    def _release_interrupted(self, state, turn) -> tuple[SessionEventDraft, ...]:
+        """Detach only definitively stopped executors when continuing a failed Turn.
+
+        The caller appends the returned events together with TurnResumed under
+        the inspected revision. Successful but unread results remain retrievable.
+        """
+        if turn.status != TurnStatus.PAUSED_USER:
+            return ()
+        status = self._recovery_status_dict(state, turn.turn_id, expected_phase=None)
+        failure = status.get("failure")
+        if not failure:
+            return ()
+        if not failure["can_end"]:
+            raise ValueError("请等待本轮执行结束并处理待确认事项后再继续。")
+        runs = {run.run_id: run for run in self._durable_runs(state.session.session_id)}
+        batch = []
+        for task in state.tasks.values():
+            if task.created_turn_id != turn.turn_id or not task.active or not task.current_run_id:
+                continue
+            run_id = task.current_run_id
+            run = runs.get(run_id)
+            ref = state.agent_runs.get(run_id)
+            if ref is None or run is None or str(run.stage) != "TERMINAL":
+                continue
+            outcome = str(run.verdict.verdict)
+            if outcome not in {"FAILURE", "CANCELLED"}:
+                continue
+            if ref.status == "running":
+                batch.append(SessionEventDraft(EventType.AGENT_RUN_FINISHED,
+                    {"agent_run_id": run_id, "status": "cancelled" if outcome == "CANCELLED" else "failed"},
+                    actor="turn-coordinator", turn_id=turn.turn_id, task_id=task.task_id, agent_run_id=run_id))
+            batch.append(SessionEventDraft(EventType.TASK_EXECUTION_RELEASED, {"reason": "owner_failed"},
+                actor="turn-coordinator", turn_id=turn.turn_id, task_id=task.task_id, agent_run_id=run_id))
+        return tuple(batch)
 
     async def decide_approval(
         self,
@@ -725,12 +764,8 @@ class TurnCoordinator:
             policy = getattr(terminal, "policy", None)
             if terminal is not None and policy is not None and terminal.retry_budget_used >= policy.max_retries:
                 code = "recovery_budget_exhausted"
-        active_tasks = set(TurnBlockers.from_state(state).active_task_ids)
-        owned_tasks = set(turn.touched_task_ids) | {
-            task.task_id for task in state.tasks.values() if task.created_turn_id == turn.turn_id
-        }
         can_end = (
-            phase == "resume" and not blockers and not active_tasks.intersection(owned_tasks)
+            phase == "resume" and not blockers
             and all(str(run.stage) == "TERMINAL" for run in runs)
             and all(effect.state != "OPEN" for effect in effects)
         )
@@ -757,6 +792,7 @@ class TurnCoordinator:
             if str(getattr(run, "turn_id", "")) == turn_id
             or str(getattr(run, "run_id", "")) in owned
             or str(getattr(run, "root_run_id", "")) in roots
+            or (turn is not None and getattr(run, "task_id", None) in turn.touched_task_ids)
         )
 
     @staticmethod

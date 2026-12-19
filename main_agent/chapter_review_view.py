@@ -106,7 +106,7 @@ def _task_view(store, state, session, chapter, task_id, previous_reviews, commit
     review_text = (report["report"]["candidate_digest"] + "\n" + "\n".join(_review_view(report, True))) if report else ""
     review_text += return_text
     key = (session, task_id)
-    guard_notice = pending_decision_notice(state) if task.status.value in {'verifying', 'ready', 'running', 'paused'} else ''
+    guard_notice = pending_decision_notice(state) if task.active else ''
     pause_hint = (guard_notice or
                   (_pause_hint(task, store.events(session, task_id=task_id)) + _review_wait_hint(task, report, approval)))
     if previous_reviews.get(key) == review_text:
@@ -147,7 +147,7 @@ def _pause_hint(task, events=()) -> str:
 
 
 def _review_wait_hint(task, report, approval) -> str:
-    if task.status.value != 'verifying' or not report or not report['report']['mandatory_passed']:
+    if not task.has_candidate or not report or not report['report']['mandatory_passed']:
         return ''
     failed = [finding for check in report['report']['checks'] if check.get('hard_passed') is False
               for finding in check.get('findings', ())]

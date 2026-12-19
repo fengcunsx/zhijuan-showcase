@@ -16,8 +16,8 @@ from main_agent.chapter_review_events import HOST, host_records
 from main_agent.events import EventType
 
 
-_REVIEWABLE_TASK_STATES = frozenset({"verifying", "paused"})
-_ACTIVE_TASK_STATES = frozenset({"pending", "ready", "claimed", "running", "verifying", "paused"})
+_REVIEWABLE_TASK_STATES = frozenset({"open", "paused"})
+_ACTIVE_TASK_STATES = _REVIEWABLE_TASK_STATES
 
 
 def chapter_review_snapshot(store: Any, session: str, *, state: Any | None = None) -> dict[str, Any] | None:
@@ -136,7 +136,7 @@ def chapter_review_status(store: Any, session: str, *, state: Any | None = None)
             # The candidate has left the review surface.  Commit progress is
             # projected by the chapter commit stream, not by a stale review card.
             return None
-        if status in {"pending", "ready", "claimed", "running"}:
+        if status == "open" and candidate is None:
             return {"chapter": chapter, "phase": "drafting",
                     "message": f"第 {chapter} 章正在起草，候选正文尚未提交。", "actionable": False}
         if candidate is None or not digest:

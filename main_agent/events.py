@@ -56,6 +56,8 @@ class EventType(str, Enum):
     TASK_CREATED = "TaskCreated"
     TASK_TOUCHED = "TaskTouched"
     TASK_DEPENDENCY_ADDED = "TaskDependencyAdded"
+    TASK_DISPATCHED = "TaskDispatched"
+    TASK_EXECUTION_RELEASED = "TaskExecutionReleased"
     TASK_READY = "TaskReady"
     TASK_CLAIMED = "TaskClaimed"
     TASK_STARTED = "TaskStarted"
@@ -778,188 +780,79 @@ class SessionReducer:
             InvalidTransition: The Task's current status is not in ``allowed`` or its correlated Turn does not exist.
 
         Example:
-            Applying the ready transition passes ``{TaskStatus.PENDING}`` and ``TaskStatus.READY``; the helper returns the Task after changing its status and timestamp."""
+            Acceptance passes ``{TaskStatus.OPEN}`` and ``TaskStatus.COMPLETED``; the helper returns the Task after changing its status and timestamp."""
         task = self._task(state, event)
         if task.status not in allowed:
             raise InvalidTransition(
                 f"cannot move task {task.task_id} from {task.status.value} to {target.value}"
             )
         task.status = target
+        if target in _TERMINAL_TASKS:
+            task.current_run_id = None
         task.updated_at = event.occurred_at
         if event.turn_id:
             self._touch_task(state, task, event.turn_id, event.occurred_at)
         return task
 
+    def _on_TaskDispatched(self, state, event):
+        """Bind one new execution and spend one business attempt in its creation batch."""
+        task = self._task(state, event)
+        run_id = event.agent_run_id
+        if not task.unassigned or not run_id or task.created_turn_id != event.turn_id:
+            raise InvalidTransition("dispatch requires an unassigned open task in its Turn")
+        if any(state.tasks[key].status != TaskStatus.COMPLETED for key in task.dependencies):
+            raise InvalidTransition("task dependencies are incomplete")
+        self._on_TaskAttemptStarted(state, event)
+        task.current_run_id = run_id
+        task.error = None
+
+    def _on_TaskExecutionReleased(self, state, event):
+        """Release the specified executor only. Never consume a replacement's binding."""
+        task = self._task(state, event)
+        if not event.agent_run_id or task.current_run_id != event.agent_run_id:
+            raise InvalidTransition("stale task execution")
+        task.current_run_id = None
+        task.updated_at = event.occurred_at
+
     def _on_TaskReady(self, state, event):
-        """Apply the ``TaskReady`` event to the mutable session aggregate.
+        """Replay legacy preparation events without persisting execution state."""
+        self._set_task_status(state, event, {TaskStatus.OPEN}, TaskStatus.OPEN)
 
-        Transition a PENDING Task to READY.
-
-        Args:
-            state: Session aggregate being reduced; ``SessionReducer.apply`` passes a deep copy so the caller's prior snapshot is not mutated.
-            event: Event of this handler's type, at the next Session revision, with timestamp and any listed payload fields.
-
-        Returns:
-            ``None``; mutates ``state`` in place. ``SessionReducer.apply`` returns the resulting aggregate with revision and updated-at timestamp advanced to this event.
-
-        Raises:
-            InvalidTransition: current Task status is not an allowed source status.
-
-        Example:
-            When its prerequisites are satisfied, ``task-outline-ch50`` transitions from ``PENDING`` to ``READY``."""
-        self._set_task_status(state, event, {TaskStatus.PENDING}, TaskStatus.READY)
-
-    def _on_TaskClaimed(self, state, event):
-        """Apply the ``TaskClaimed`` event to the mutable session aggregate.
-
-        Transition a READY Task to CLAIMED and assign its worker/assignee.
-
-        Args:
-            state: Session aggregate being reduced; ``SessionReducer.apply`` passes a deep copy so the caller's prior snapshot is not mutated.
-            event: Event of this handler's type, at the next Session revision, with timestamp and any listed payload fields.
-
-        Returns:
-            ``None``; mutates ``state`` in place. ``SessionReducer.apply`` returns the resulting aggregate with revision and updated-at timestamp advanced to this event.
-
-        Raises:
-            InvalidTransition: current Task status is not an allowed source status.
-
-        Example:
-            Assigning ``task-outline-ch50`` to ``outline-agent`` transitions it from ``READY`` to ``CLAIMED``."""
-        task = self._set_task_status(state, event, {TaskStatus.READY}, TaskStatus.CLAIMED)
-        task.assignee = str(event.payload["assignee"])
-
-    def _on_TaskStarted(self, state, event):
-        """Apply ``TaskStarted`` to the mutable session aggregate.
-
-        Args:
-            state: Session aggregate being reduced; ``SessionReducer.apply`` passes a deep copy.
-            event: ``TaskStarted`` event identifying the Task through event correlation or payload and carrying the event timestamp.
-
-        Returns:
-            ``None``; changes only a ``CLAIMED`` Task to ``RUNNING`` and updates its timestamp. ``SessionReducer.apply`` returns the resulting aggregate with revision/time advanced.
-
-        Raises:
-            InvalidTransition: The Task is not currently ``CLAIMED``.
-
-        Example:
-            Starting claimed ``task-outline-ch50`` changes it to ``RUNNING``; a ready but unclaimed Task must first receive ``TaskClaimed``."""
-        self._set_task_status(state, event, {TaskStatus.CLAIMED}, TaskStatus.RUNNING)
+    _on_TaskStarted = _on_TaskReady
+    _on_TaskClaimed = _on_TaskReady
 
     def _on_TaskAttemptStarted(self, state, event):
-        """Apply the ``TaskAttemptStarted`` event to the mutable session aggregate.
-
-        Increment attempt tracking for a RUNNING Task, subject to its attempt budget.
-
-        Args:
-            state: Session aggregate being reduced; ``SessionReducer.apply`` passes a deep copy so the caller's prior snapshot is not mutated.
-            event: Event of this handler's type, at the next Session revision, with timestamp and any listed payload fields.
-
-        Returns:
-            ``None``; mutates ``state`` in place. ``SessionReducer.apply`` returns the resulting aggregate with revision and updated-at timestamp advanced to this event.
-
-        Raises:
-            InvalidTransition: attempt requires a running task; task attempt budget exhausted.
-
-        Example:
-            A new worker attempt for the running outline Task increments its attempt counter while within the configured budget."""
+        """Apply the historical budget counter, also used by service requests."""
         task = self._task(state, event)
-        if task.status != TaskStatus.RUNNING:
-            raise InvalidTransition("attempt requires a running task")
-        maximum = int(task.acceptance_spec.get("max_attempts", 3))
-        if task.attempt_count >= maximum:
+        if task.status != TaskStatus.OPEN or task.attempt_count >= int(task.acceptance_spec.get("max_attempts", 3)):
             raise InvalidTransition("task attempt budget exhausted")
         task.attempt_count += 1
         task.updated_at = event.occurred_at
 
     def _on_TaskRetryRequested(self, state, event):
-        """Apply ``TaskRetryRequested`` to the mutable session aggregate.
-
-        Args:
-            state: Session aggregate being reduced; ``SessionReducer.apply`` passes a deep copy.
-            event: Retry event identifying a Task and carrying an optional structured ``error`` payload.
-
-        Returns:
-            ``None``; for a running Task within its attempt budget, clears its assignee, stores the error mapping, and returns the Task to ``READY``. It does not increment ``attempt_count``; the next ``TaskAttemptStarted`` does that.
-
-        Raises:
-            InvalidTransition: The Task is not ``RUNNING`` or its attempt budget is exhausted.
-
-        Example:
-            After an outline worker fails within budget, retry moves ``task-outline-ch50`` to ``READY`` and clears its assignee; the next worker claim/start increments the attempt count."""
         task = self._task(state, event)
-        if task.status != TaskStatus.RUNNING:
-            raise InvalidTransition("retry requires a running task")
-        maximum = int(task.acceptance_spec.get("max_attempts", 3))
-        if task.attempt_count >= maximum:
+        if task.status != TaskStatus.OPEN or task.attempt_count >= int(task.acceptance_spec.get("max_attempts", 3)):
             raise InvalidTransition("task attempt budget exhausted")
-        task.status = TaskStatus.READY
-        task.assignee = None
+        if task.current_run_id and task.current_run_id != event.agent_run_id:
+            raise InvalidTransition("stale task execution")
+        task.current_run_id = None
         task.error = dict(event.payload.get("error", {}))
         task.updated_at = event.occurred_at
 
     def _on_TaskPaused(self, state, event):
-        """Apply the ``TaskPaused`` event to the mutable session aggregate.
-
-        Pause active Task execution while preserving the status needed for a later resume.
-
-        Args:
-            state: Session aggregate being reduced; ``SessionReducer.apply`` passes a deep copy so the caller's prior snapshot is not mutated.
-            event: Event of this handler's type, at the next Session revision, with timestamp and any listed payload fields.
-
-        Returns:
-            ``None``; mutates ``state`` in place. ``SessionReducer.apply`` returns the resulting aggregate with revision and updated-at timestamp advanced to this event.
-
-        Raises:
-            InvalidTransition: current Task status is not an allowed source status.
-
-        Example:
-            When an outline Task waits for its write approval, the Task is marked ``PAUSED`` and remembers the status to restore later."""
-        task = self._task(state, event)
-        if task.status not in {
-            TaskStatus.READY, TaskStatus.CLAIMED, TaskStatus.RUNNING, TaskStatus.VERIFYING
-        }:
-            raise InvalidTransition(f"cannot pause task from {task.status.value}")
-        task.paused_from_status = task.status
-        task.status = TaskStatus.PAUSED
-        task.updated_at = event.occurred_at
-        if event.turn_id:
-            self._touch_task(state, task, event.turn_id, event.occurred_at)
+        task = self._set_task_status(state, event, {TaskStatus.OPEN}, TaskStatus.PAUSED)
+        task.terminal_reason = str(event.payload.get("reason", ""))
 
     def _on_TaskResumed(self, state, event):
-        """Apply ``TaskResumed`` to the mutable session aggregate.
-
-        Args:
-            state: Session aggregate being reduced; ``SessionReducer.apply`` passes a deep copy.
-            event: Resume event for a paused Task; optional payload ``status`` can select a restore status explicitly.
-
-        Returns:
-            ``None``; restores the Task to its remembered pre-pause status unless payload ``status`` overrides it with one of READY, CLAIMED, RUNNING, or VERIFYING, then clears ``paused_from_status`` and updates its timestamp.
-
-        Raises:
-            InvalidTransition: The Task is not paused with a saved status, the requested target is not resumable, or the correlated turn cannot be touched.
-
-        Example:
-            After chapter-outline approval, a paused Task returns to its remembered ``RUNNING`` status and clears its saved pause status."""
-        task = self._task(state, event)
-        if task.status != TaskStatus.PAUSED or task.paused_from_status is None:
-            raise InvalidTransition("only a paused task can resume")
-        requested = event.payload.get("status")
-        target = TaskStatus(requested) if requested else task.paused_from_status
-        if target not in {
-            TaskStatus.READY, TaskStatus.CLAIMED, TaskStatus.RUNNING, TaskStatus.VERIFYING
-        }:
-            raise InvalidTransition(f"invalid resumed task status: {target.value}")
-        task.status = target
-        task.paused_from_status = None
-        task.updated_at = event.occurred_at
-        if event.turn_id:
-            self._touch_task(state, task, event.turn_id, event.occurred_at)
+        if self._task(state, event).status != TaskStatus.PAUSED:
+            raise InvalidTransition("only a paused Task can resume")
+        task = self._set_task_status(state, event, {TaskStatus.PAUSED}, TaskStatus.OPEN)
+        task.terminal_reason = ""
 
     def _on_TaskCandidateSubmitted(self, state, event):
         """Apply the ``TaskCandidateSubmitted`` event to the mutable session aggregate.
 
-        Record the candidate artifact/result digest and move the Task into verification.
+        Retain the candidate digest on the open Task for subsequent verification.
 
         Args:
             state: Session aggregate being reduced; ``SessionReducer.apply`` passes a deep copy so the caller's prior snapshot is not mutated.
@@ -972,11 +865,18 @@ class SessionReducer:
             InvalidTransition: candidate submission violates Task verification state.
 
         Example:
-            Submitting a revised chapter-50 outline candidate records its digest and moves the Task to ``VERIFYING``."""
-        allowed = {TaskStatus.RUNNING}
-        if event.actor == 'chapter-draft-host' and event.payload.get('review_resubmission') is True:
-            allowed.add(TaskStatus.VERIFYING)
-        task = self._set_task_status(state, event, allowed, TaskStatus.VERIFYING)
+            Submitting a revised chapter-50 outline candidate records its digest and invalidates earlier checks."""
+        task = self._task(state, event)
+        if task.status != TaskStatus.OPEN:
+            raise InvalidTransition("candidate requires an open task")
+        if (task.current_run_id or event.payload.get("release_execution")
+                or "review_resubmission" in event.payload) and event.agent_run_id != task.current_run_id:
+            raise InvalidTransition("stale task execution")
+        if task.candidate is not None and not (event.actor == "chapter-draft-host" and event.payload.get("review_resubmission") is True):
+            raise InvalidTransition("candidate already submitted")
+        if event.payload.get("release_execution"):
+            task.current_run_id = None
+        task.updated_at = event.occurred_at
         task.candidate = dict(event.payload.get("candidate", {}))
         task.candidate_digest = str(
             event.payload.get("candidate_digest") or content_digest(task.candidate)
@@ -1003,7 +903,7 @@ class SessionReducer:
         Example:
             If an outline candidate misses the required chapter-event check, revision feedback is stored and the Task returns to revision work within its revision budget."""
         task = self._task(state, event)
-        if task.status != TaskStatus.VERIFYING:
+        if not task.has_candidate:
             raise InvalidTransition("revision requires a verifying task")
         if event.payload.get("candidate_digest") != task.candidate_digest:
             raise InvalidTransition("revision targets a stale candidate")
@@ -1017,8 +917,6 @@ class SessionReducer:
         task.acceptance_report = None
         task.acceptance_report_digest = None
         task.output_artifact_ids = ()
-        task.assignee = None
-        task.status = TaskStatus.READY
         task.updated_at = event.occurred_at
 
     def _on_TaskEscalated(self, state, event):
@@ -1039,9 +937,10 @@ class SessionReducer:
         Example:
             If an outline Task cannot proceed safely, an escalation records its classification and reason; a completed Task is not changed."""
         task = self._task(state, event)
-        if task.status not in {TaskStatus.RUNNING, TaskStatus.VERIFYING}:
+        if task.status != TaskStatus.OPEN:
             raise InvalidTransition("only active work can be escalated")
-        task.paused_from_status = task.status
+        if event.agent_run_id and event.agent_run_id == task.current_run_id:
+            task.current_run_id = None
         task.status = TaskStatus.PAUSED
         task.terminal_reason = str(event.payload.get("classification", "escalated"))
         task.error = {"message": str(event.payload.get("reason", ""))}
@@ -1067,7 +966,7 @@ class SessionReducer:
             A successful required-check report is recorded against the exact outline candidate and acceptance-spec digests while the Task is verifying."""
         p = event.payload
         task = self._task(state, event)
-        if task.status != TaskStatus.VERIFYING:
+        if not task.has_candidate:
             raise InvalidTransition("acceptance requires a verifying task")
         if str(p.get("acceptance_spec_digest", "")) != task.acceptance_spec_digest:
             raise InvalidTransition("acceptance targets a stale specification")
@@ -1146,7 +1045,9 @@ class SessionReducer:
             )
             if not approved:
                 raise InvalidTransition("TaskAccepted requires exact user approval")
-        self._set_task_status(state, event, {TaskStatus.VERIFYING}, TaskStatus.COMPLETED)
+        if not task.has_candidate:
+            raise InvalidTransition("acceptance requires current candidate")
+        self._set_task_status(state, event, {TaskStatus.OPEN}, TaskStatus.COMPLETED)
 
     def _on_TaskFailed(self, state, event):
         """Apply the ``TaskFailed`` event to the mutable session aggregate.
@@ -1169,6 +1070,7 @@ class SessionReducer:
         if task.status in _TERMINAL_TASKS:
             raise InvalidTransition("task is already terminal")
         task.status = TaskStatus.FAILED
+        task.current_run_id = None
         task.error = dict(event.payload.get("error", {}))
         task.terminal_reason = str(event.payload.get("reason", ""))
         task.updated_at = event.occurred_at
@@ -1194,6 +1096,7 @@ class SessionReducer:
         if task.status in _TERMINAL_TASKS:
             raise InvalidTransition("task is already terminal")
         task.status = TaskStatus.CANCELLED
+        task.current_run_id = None
         task.terminal_reason = str(event.payload.get("reason", ""))
         task.updated_at = event.occurred_at
 
@@ -1224,6 +1127,12 @@ class SessionReducer:
             if task is None:
                 raise InvalidTransition(f"unknown task: {task_id}")
             self._touch_task(state, task, turn.turn_id, event.occurred_at)
+            if task.active and event.payload.get("agent_id") != "main-agent":
+                # Historical streams could replace a finished executor without
+                # TaskExecutionReleased. Never displace a still-running executor.
+                previous = state.agent_runs.get(task.current_run_id or "")
+                if not task.current_run_id or (previous and previous.status != "running"):
+                    task.current_run_id = run_id
         state.agent_runs[run_id] = AgentRunRef(
             agent_run_id=run_id,
             session_id=event.session_id,

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Callable, Protocol, runtime_checkable
 
 from agent.agent_types import AgentResult
 from main_agent.approval_identity import GrantIdentityProvider
@@ -10,9 +10,9 @@ from main_agent.acceptance_decision import CandidateDecisionContinuation
 from main_agent.approval_models import ResumedMainRun
 from main_agent.approval_policies import approval_policy
 from main_agent.approval_resolution import ApprovalCoordinator
-from main_agent.events import EventType
+from main_agent.events import EventType, SessionEventDraft
 from main_agent.candidate_rejection import record_candidate_rejection
-from main_agent.models import RecoveryPlan, TaskStatus, TurnStatus
+from main_agent.models import RecoveryPlan, SessionState, TaskStatus, TurnRecord, TurnStatus
 from main_agent.run_human_view import main_run_failure_message
 from main_agent.runtime_contracts import MainRunExecutor
 from main_agent.service_commit import CanonicalServiceCoordinator
@@ -118,12 +118,17 @@ class TurnRecoveryService:
         self.completion = completion
         self.grant_identity_provider = grant_identity_provider
 
-    async def recover(self, session_id: str, turn_id: str) -> TurnRecoveryOutcome:
+    async def recover(
+        self, session_id: str, turn_id: str, *,
+        on_continue: Callable[[SessionState, TurnRecord], tuple[SessionEventDraft, ...]] | None = None,
+    ) -> TurnRecoveryOutcome:
         """Recover a durable turn and select its single continuation action.
 
         Args:
             session_id: Durable Session containing the Turn, such as ``"session-novel-17"``.
-            turn_id: Turn to recover, such as ``"turn-chapter-12"``.
+            turn_id: Identifier of the Turn to recover.
+            on_continue: Plan executor releases under the same Session revision
+                as TurnResumed, only when creating a fresh MainAgent attempt.
 
         Returns:
             One ``TurnRecoveryOutcome``: a public Turn result, a resumed MainAgent run, or a prompt for host-driven continuation.
@@ -190,13 +195,10 @@ class TurnRecoveryService:
             return existing
 
         if turn.status in {TurnStatus.PAUSED_PERMISSION, TurnStatus.PAUSED_USER}:
-            self.store.append(
-                session_id,
-                EventType.TURN_RESUMED,
-                {},
-                actor="turn-coordinator",
-                turn_id=turn_id,
-            )
+            releases = on_continue(plan.state, turn) if on_continue else ()
+            resumed = SessionEventDraft(EventType.TURN_RESUMED, {}, actor="turn-coordinator", turn_id=turn_id)
+            self.store.append_many(session_id, (*releases, resumed),
+                                   expected_revision=plan.state.session.event_revision)
         return TurnRecoveryOutcome(drive_prompt=_continue_prompt(plan.state, turn))
 
     async def _reattach_running_main(self, session_id: str, turn_id: str,
@@ -208,7 +210,8 @@ class TurnRecoveryService:
         if not turn.agent_run_ids:
             message = plan.state.messages.get(turn.user_message_id)
             return TurnRecoveryOutcome(drive_prompt=message.content) if message is not None else None
-        run_id = turn.agent_run_ids[-1]
+        run_id = next((key for key in reversed(turn.agent_run_ids)
+                       if key in plan.state.agent_runs and plan.state.agent_runs[key].agent_id == "main-agent"), None)
         reference = plan.state.agent_runs.get(run_id)
         if reference is None or reference.status != "running":
             return None
@@ -341,7 +344,7 @@ class TurnRecoveryService:
             if self.accepted_candidate:
                 await self.accepted_candidate(session_id, task.task_id)
             return
-        if task.status != TaskStatus.VERIFYING:
+        if not task.has_candidate:
             return
         if task.mode.value == "service":
             await self.services.execute(session_id, task.task_id)

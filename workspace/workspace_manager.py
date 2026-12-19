@@ -9,6 +9,10 @@ from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
+from time import sleep
+from typing import Callable
+
+from yaml import YAMLError
 
 from graphMemory.models.merge_projection import NOVEL_MERGE_SCOPE, merged_reference_maps
 from workspace.vfs import NovelVFS
@@ -25,6 +29,23 @@ from workspace.author_documents import AuthorDocumentStore
 from workspace.memory_doc_store import MemoryDocStore
 from workspace.author_files import AuthorFileStore
 from workspace.dataclasses import ChapterMeta, MemoryDocState
+
+
+def _publish_tree(source: Path, destination: Path, *, wait: Callable[[float], None]) -> None:
+    """Retry short Windows sharing violations without replacing another writer.
+
+    A recently removed empty directory may still be held by an open handle.
+    Retry only the final rename. On a competing destination or persistent
+    permission failure propagate the original OS error for caller cleanup.
+    """
+    for delay in (0.02, 0.05, 0.1, 0.2, None):
+        try:
+            source.rename(destination)
+            return
+        except PermissionError as error:
+            if delay is None or getattr(error, "winerror", None) not in {5, 32} or destination.exists():
+                raise
+            wait(delay)
 
 
 @dataclass(frozen=True)
@@ -122,6 +143,37 @@ class WorkspaceManager:
 
         Example:
             ``manager.init_workspace("雨夜行记")`` creates the new novel's standard folders and sets ``novel_title``; running it again does not replace an editor-authored outline or memory body."""
+        root = self.vfs.root
+        if not root.exists() or not any(root.iterdir()):
+            self._publish_new(novel_title)
+            return
+        self._initialize_files(novel_title)
+
+    def _publish_new(self, title: str) -> None:
+        """Publish one validated tree by same-parent rename, never merge with a competing writer.
+
+        An explicitly supplied empty directory is removed only after staging
+        succeeds. Restore an empty destination on a failed Windows rename.
+        """
+        from tempfile import TemporaryDirectory
+
+        root = self.vfs.root
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=root.parent, prefix=".novel-init-") as scratch:
+            staged = WorkspaceManager(Path(scratch) / "tree")
+            staged._initialize_files(title)
+            staged._require_valid()
+            empty = root.exists()
+            if empty:
+                root.rmdir()
+            try:
+                _publish_tree(staged.vfs.root, root, wait=sleep)
+            except OSError:
+                if empty:
+                    root.mkdir(exist_ok=True)
+                raise
+
+    def _initialize_files(self, novel_title: str) -> None:
         self.vfs.init_workspace()
         if novel_title:
             state = self.memory.read_state() or MemoryDocState()
@@ -136,26 +188,62 @@ class WorkspaceManager:
 
         Example:
             Immediately after ``manager.init_workspace()``, ``manager.validate_workspace()`` returns ``[]``. If ``settings/worlds.yaml`` is later removed, the result names that file so workspace setup can be repaired."""
-        issues: list[str] = []
-        required_dirs = [
-            "memory", "outline", "foreshadowing", "settings",
-            "storylines", "chapters", "summaries/chapter", "summaries/volume", "extracts",
-        ]
-        for d in required_dirs:
-            if not self.vfs.exists(d):
-                issues.append(f"missing directory: {d}")
-        required_files = [
-            (self.vfs.memory_path(), "memory/memory.md"),
-            (self.vfs.outline_path(), "outline/outline.md"),
-            (self.vfs.foreshadowing_path(), "foreshadowing/foreshadowing.yaml"),
-            (self.vfs.settings_index_path(), "settings/index.md"),
-            (self.vfs.worlds_path(), "settings/worlds.yaml"),
-            (self.vfs.next_chapter_plan_path(), "outline/next_chapter_plan.md"),
-        ]
-        for vpath, label in required_files:
-            if not self.vfs.exists(vpath):
-                issues.append(f"missing file: {label}")
-        return issues
+        return [f"missing {kind}: {relative}" for kind, relative in self._layout()
+                if not self._has_entry(kind, relative)]
+
+    def _layout(self):
+        for directory in ("memory", "outline", "foreshadowing", "settings", "storylines",
+                          "chapters", "summaries/chapter", "summaries/volume", "extracts"):
+            yield "directory", directory
+        for name in (self.vfs.memory_path(), self.vfs.outline_path(), self.vfs.foreshadowing_path(),
+                     self.vfs.settings_index_path(), self.vfs.worlds_path(), self.vfs.next_chapter_plan_path()):
+            yield "file", name
+
+    def _has_entry(self, kind: str, name: str) -> bool:
+        path = self.vfs.root
+        for part in Path(name).parts:
+            path = path / part
+            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                raise ValueError(f"工作区必要路径不能经过链接：{name}")
+        return path.is_dir() if kind == "directory" else path.is_file()
+
+    def _require_valid(self) -> None:
+        issues = self.validate_workspace()
+        if issues:
+            raise ValueError(f"工作区不完整：{issues}")
+
+    def _check_repair_sources(self) -> None:
+        """Refuse directory repair on unreadable novel metadata, without rewriting it."""
+        if self.memory.read_state() is None:
+            raise ValueError("无法识别 memory/memory.md 的小说信息，未自动修复目录。")
+        for name in (self.vfs.worlds_path(), self.vfs.foreshadowing_path()):
+            try:
+                rows = self.vfs.read_yaml(name)
+            except (YAMLError, UnicodeError) as error:
+                raise ValueError(f"工作区文件无法解析，请核对 {name}。") from error
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ValueError(f"工作区文件结构异常，请核对 {name}。")
+
+    def open_existing(self) -> None:
+        """Recognize an existing novel before creating missing empty directories.
+
+        Raises:
+            ValueError: Required files or parent types are wrong. Preflight all
+                paths before writing. Never replace files or recreate templates.
+        """
+        missing = []
+        for kind, name in self._layout():
+            if self._has_entry(kind, name):
+                continue
+            target = self.vfs.root / name
+            if kind == "file" or target.exists() or (target.parent.exists() and not target.parent.is_dir()):
+                raise ValueError(f"目录不是完整的小说工作区，请核对 {name}，未自动改写文件。")
+            missing.append(name)
+        if missing:
+            self._check_repair_sources()
+        for name in missing:
+            self.vfs.ensure_dir(name)
+        self._require_valid()
 
     # ══════════════════════════════════════════════════════════
     #  Chapter commit steps (called by upper agent loop)

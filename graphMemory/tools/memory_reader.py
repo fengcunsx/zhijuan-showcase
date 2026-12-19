@@ -88,10 +88,13 @@ def _format_path(node_path: list[str], edge_details: list[dict]) -> str:
 
     segments = []
     for i, edge in enumerate(edge_details):
-        seg = f"{node_path[i]}"
+        source, target = node_path[i:i+2]
+        if edge.get("direction") == "incoming":
+            source, target = target, source
+        seg = f"{source}"
         role = f" ({edge['role']})" if edge.get("role") else ""
         desc = f" {edge['description']}" if edge.get("description") else ""
-        seg += f" -[{edge['relation']}{role}]{desc}-> {node_path[i + 1]}"
+        seg += f" -[{edge['relation']}{role}]{desc}-> {target}"
         segments.append(seg)
     return "  |  ".join(segments) if len(segments) > 1 else (segments[0] if segments else "")
 
@@ -1173,7 +1176,7 @@ class MemoryReader:
                     node["name"] = profile[0] or node.get("uid", "")
             node_path = [n["name"] for n in nodes]
             edge_details = [
-                {"relation": r["relation"], "role": r.get("role", ""),
+                {"relation": r["relation"], "direction": r.get("direction"), "role": r.get("role", ""),
                  "description": r.get("description", "")}
                 for r in p["relationships"]
             ]

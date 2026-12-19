@@ -109,6 +109,12 @@ def mailbox_command(connection: sqlite3.Connection, *, run_id: str, command_json
     if operation != 'verify':
         install_mailbox_lifecycle(connection)
         maintain_mailbox(connection, run_id)
+    if operation == 'sync_inbox':
+        pending = _pending(connection, run_id)
+        if any(item.get("context", {}).get("chapter_review") for item in pending):
+            _relay_accepted_reviews(connection, run_id, now_us, answer, pending)
+            pending = _pending(connection, run_id)
+        return canonical_json(pending)
     if operation == 'status':
         return canonical_json(_pending(connection, run_id))
     if operation == 'children_status':
@@ -120,7 +126,7 @@ def mailbox_command(connection: sqlite3.Connection, *, run_id: str, command_json
         parent = _run(connection, sender['created_by_run_id']) if sender else None
         valid = (sender is not None and sender['kind'] == 'SUBAGENT' and parent is not None
                  and parent['kind'] in ('MAIN_AGENT', 'SUBAGENT')
-                 and parent['session_id'] == sender['session_id'] and parent['stage'] not in ('TERMINAL', 'CANCELLING')
+                 and parent['session_id'] == sender['session_id'] and parent['stage'] not in ('TERMINAL', 'CANCELLING', 'FINALIZING')
                  and not _task_closed(connection, sender))
         return canonical_json({'accepted': bool(valid), 'message': '' if valid else 'agent.ask 只能由有活动父任务的子任务调用；无父任务时请交给宿主用户处理。'})
     if operation == 'restart_close':
@@ -136,6 +142,35 @@ def mailbox_command(connection: sqlite3.Connection, *, run_id: str, command_json
     result = (_send(connection, run_id, call_id, arguments, now_us) if operation == 'send'
               else _reply(connection, run_id, call_id, arguments, now_us, answer))
     return canonical_json(result)
+
+
+def _relay_accepted_reviews(connection, run_id, now_us, answer, pending):
+    """Relay only accepted exact user reviews inside the parent's fenced transaction.
+
+    The request was bound to a submitted candidate when its wait was created.
+    Check the latest submitted digest and TaskAccepted again. _reply verifies
+    the user decision, owner, wait generation and request before consuming it.
+    Replaying the sync after a crash skips already consumed requests.
+    """
+    for request in pending:
+        review = request.get("context", {}).get("chapter_review")
+        if not review or review.get("review_authority") != "user":
+            continue
+        child = _run(connection, request["sender_run_id"])
+        if not child or child["task_id"] != review["task_id"]:
+            continue
+        events = connection.execute(
+            "SELECT event_type, payload_json FROM session_events WHERE session_id=? AND task_id=? "
+            "AND event_type IN ('TaskAccepted','TaskCandidateSubmitted','TaskFailed','TaskCancelled') "
+            "ORDER BY revision DESC LIMIT 2", (child["session_id"], child["task_id"])).fetchall()
+        if len(events) != 2 or events[0][0] != "TaskAccepted" or events[1][0] != "TaskCandidateSubmitted":
+            continue
+        if json.loads(events[1][1]).get("candidate_digest") != review["candidate_digest"]:
+            continue
+        identity = request["request_id"]
+        _reply(connection, run_id, "host-approval:" + identity,
+               {"request_id": identity, "decision": "approve", "message": "作者已批准这份候选稿。"},
+               now_us, answer)
 
 
 def _restart_close(connection, run_id, command, now_us, answer):
@@ -332,7 +367,7 @@ def publish_question(connection: sqlite3.Connection, checkpoint: RunCheckpoint, 
     install_mailbox_lifecycle(connection)
     sender = _run(connection, checkpoint.run_id)
     parent = _run(connection, sender['created_by_run_id']) if sender else None
-    if (parent is None or parent['session_id'] != sender['session_id'] or parent['stage'] in ('TERMINAL', 'CANCELLING')
+    if (parent is None or parent['session_id'] != sender['session_id'] or parent['stage'] in ('TERMINAL', 'CANCELLING', 'FINALIZING')
         or _task_closed(connection, sender)):
         raise ValueError('ask parent is no longer active')
     current = checkpoint.current_tool_call

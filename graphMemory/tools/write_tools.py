@@ -576,6 +576,7 @@ def add_fact(
     anchor_position: str = "",
     placement: StoryPlacement | None = None,
     reading: InferredReading | None = None,
+    atypical_reason: str | None = None,
 ) -> dict:
     """Create a temporally scoped relation between two entities in one novel.
 
@@ -587,6 +588,9 @@ def add_fact(
     Args:
         session: Open graph context for novel-scoped endpoint resolution, duplicate checking, and commit; the relation write below uses ``tcjbf`` / ``W0``.
         ``Session``; the context used by ``MemoryWriter``.
+        atypical_reason: Agent calls supply an empty string to request a warning
+            or explicit textual evidence to acknowledge an unusual type pair.
+            None preserves direct writer validation for existing clients.
         source_uid: Known source UID; e.g. ``source_uid="uid-linye-01"``.
         source_name: Source-name fallback; e.g. ``source_name="林越"``.
         target_uid: Known target UID; e.g. ``target_uid="uid-linye-01"``.
@@ -646,8 +650,22 @@ def add_fact(
 
     # Validate relation type
     validation = validate_relation(source_type, target_type, relation)
-    if not validation["valid"]:
+    if atypical_reason is None and not validation["valid"]:
         raise ValueError(validation["reason"])
+    acknowledgement = {}
+    if atypical_reason is not None:
+        from graphMemory.models.registry import RELATION_REGISTRY
+        meta = RELATION_REGISTRY.get(relation)
+        if meta is None:
+            raise ValueError("未知关系类型")
+        if not validation["valid"] or validation.get("warning"):
+            if not atypical_reason.strip():
+                return {"ok": False, "status": "needs_confirmation", "changes": [],
+                        "data": {"source_type": source_type, "target_type": target_type,
+                                 "relation": relation, "expected_sources": meta.source_types,
+                                 "expected_targets": meta.target_types},
+                        "message": "关系端点类型非常规，尚未写入。请核对方向和原文，修正关系或提供 atypical_reason 说明原文依据后写入。"}
+            acknowledgement = {"atypical_reason": atypical_reason.strip()}
 
     # Check for exact duplicate
     duplicate = check_duplicate_edge(
@@ -701,6 +719,7 @@ def add_fact(
             "target_uid": target_uid,
             "relation": relation,
             "role": role,
+            **acknowledgement,
         },
     })
 
@@ -714,6 +733,7 @@ def add_fact(
             "target_uid": target_uid,
             "relation": relation,
             "role": role or "",
+            **acknowledgement,
         },
         "changes": wr.changes,
     }

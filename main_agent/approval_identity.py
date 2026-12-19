@@ -144,7 +144,7 @@ class ApprovalIdentityResolver:
         )
         valid = bool(
             task is not None
-            and task.status == TaskStatus.VERIFYING
+            and task.has_candidate
             and task.candidate_digest == approval.identity.subject_digest
             and task.acceptance_spec.get("user_approval_required") is True
             and accepted

@@ -99,7 +99,7 @@ def require_exact_acceptance(state: Any, task_id: str, value: Mapping[str, Any])
     Example:
         Before executing the accepted chapter-12 summary service, ``require_exact_acceptance(state, "task-summary-ch12", run_input)`` verifies the current VERIFYING Task against its recorded acceptance; a revised candidate is rejected."""
     task = state.tasks.get(task_id or "")
-    if task is None or task.status != TaskStatus.VERIFYING:
+    if task is None or not task.has_candidate:
         raise ServiceNotAccepted("service Task is no longer awaiting execution")
     if task.candidate_digest != value.get("candidate_digest"):
         raise ServiceNotAccepted("service candidate changed before execution")

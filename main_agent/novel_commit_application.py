@@ -5,6 +5,7 @@ from pathlib import Path
 
 from agent.tools import ToolBinding, ToolDefinition, ToolPolicy
 from agent.execution import ExecutionPolicyError
+from main_agent.events import EventType
 from main_agent.builtin_tools import ArtifactBackend, ControlContext
 from main_agent.chapter_draft_backend import draft_origin
 from main_agent.novel_commit import NovelCommitCoordinator, NovelCommitStatus
@@ -37,12 +38,11 @@ class NovelCommitApplication:
         task = self.store.load_state(session).tasks[task_id]
         turn = self.store.load_state(session).session.active_turn_id or task.last_touched_turn_id
         data = {'chapter': status.chapter, 'request_digest': status.request_digest, 'execution_id': status.run_id}
-        notice = f'第 {status.chapter} 章已批准，入库已开始（后台入库中）；执行 {status.run_id}。'
+        notice = f'第 {status.chapter} 章正文已批准，已提交后台入库请求，执行 {status.run_id}。'
         ArtifactBackend(self.root, store=self.store, context=ControlContext(session, turn, actor='chapter-commit-host')).publish(
             json.dumps(data, ensure_ascii=False), kind='chapter-commit-started', summary=notice,
             artifact_id='novel-start-' + status.run_id, producer_task_id=task_id)
-        current = '入库已完成。' if status.status == 'completed' else '后台入库中。'
-        return notice + current + '提交状态以宿主最新注入为准；不要调用 chapter.commit.request，除非已知失败后重试。'
+        return notice + '结果以最新状态为准。仅在已知失败后使用 chapter.commit.request 重试。'
 
     async def recover(self) -> tuple[str, ...]:
         """Repair missing hooks and return per-draft diagnostics for host display.
@@ -61,6 +61,82 @@ class NovelCommitApplication:
 
     def snapshot(self):
         return self.coordinator.snapshot()
+
+    def model_snapshot(self, chapter: int | None = None) -> list[dict]:
+        """Return bounded novel metadata without reloading conversation history.
+
+        Exact chapter queries filter before truncation. No operation here may
+        admit a new Run, probe dependencies or grant a retry.
+        """
+        states = self.coordinator.query.statuses(novel_id=self.novel_id)
+        blocked = any(item.active for item in states)
+        relevant = (item for item in states if chapter is None or item.chapter == chapter)
+        latest = sorted(relevant, key=lambda item: (item.active, item.chapter, item.attempt))[-3:]
+        return [self._observation(item, blocked) for item in latest]
+
+    def _observation(self, item: NovelCommitStatus, blocked: bool) -> dict:
+        data = dict(chapter=item.chapter, draft_task_id=item.draft_task_id,
+                    run_id=item.run_id, attempt=item.attempt, phase=item.phase,
+                    status=item.status, approval="approved", recovery_hint=item.recovery_hint,
+                    can_retry=not blocked and item.status in {"failed", "dependency_unavailable"}
+                              and item.budget_used < 3)
+        if item.message:
+            key = "last_attempt_error" if item.status == "running" else "message"
+            data[key] = self.coordinator.sanitize(item.message)[:240]
+        return data
+
+    def status_binding(self) -> ToolBinding:
+        """Expose the same read-only novel projection to active conversations."""
+        def read(chapter: int | None = None):
+            try:
+                return {"chapter_commits": self.model_snapshot(chapter)}
+            except Exception:
+                raise ExecutionPolicyError("chapter_status_unavailable",
+                    "暂时无法核实入库状态，请勿根据文件或旧消息推测。") from None
+        return ToolBinding("chapter.commit.status", ToolDefinition("chapter.commit.status",
+            "Read chapter commit status for a chapter or recent novel commits. Empty means no matching record.",
+            {"type": "object", "properties": {"chapter": {"type": "integer", "minimum": 1}},
+             "additionalProperties": False}), read,
+            ToolPolicy(possible_effects=frozenset({"read"}), default_risk="low"), provider="chapter-commit-host")
+
+    def approval_reply(self, session: str, turn: str) -> str | None:
+        """Own the approval acknowledgement, keeping live progress in the host UI.
+
+        Scope by exact session and acceptance turn. Only a terminal observation
+        is described as an outcome. Other turns retain their original answer.
+        """
+        approved = [event.task_id for event in self.store.events(session)
+                    if event.turn_id == turn and event.event_type == EventType.TASK_ACCEPTED
+                    and event.task_id and draft_origin(self.store, session, event.task_id)]
+        if not approved:
+            return None
+        try:
+            states = self.coordinator.query.statuses(novel_id=self.novel_id)
+        except Exception:
+            states = ()
+        lines = []
+        for task in approved:
+            match = next((item for item in states if item.source_session == session
+                          and item.draft_task_id == task), None)
+            if match is None:
+                lines.append("正文已批准。暂时无法核实入库结果，请查看入库记录。")
+                continue
+            lines.append(self._acknowledge(match, any(item.active for item in states)))
+        return "\n".join(lines)
+
+    def _acknowledge(self, item: NovelCommitStatus, blocked: bool) -> str:
+        start = f"第 {item.chapter} 章正文已批准。"
+        if item.status == "completed":
+            return start + "章节入库已完成。"
+        if item.status in ("failed", "dependency_unavailable"):
+            detail = self._observation(item, blocked)
+            reason = str(detail.get("message", "请查看入库记录。"))
+            action = "处理后可以重试入库。" if detail["can_retry"] else "请核对入库记录。"
+            outcome = "依赖不可用，入库尚未启动。" if item.status == "dependency_unavailable" else "入库失败，已保留批准稿。"
+            return start + outcome + reason + " " + action
+        if item.status == "unknown":
+            return start + "入库结果待核对，请勿重复提交。"
+        return start + "已提交后台入库请求，进度和结果见入库状态。"
 
     def has_active_commit(self) -> bool:
         """Report whether a canonical chapter still owns the Workspace write boundary."""

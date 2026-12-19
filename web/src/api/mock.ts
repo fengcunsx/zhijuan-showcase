@@ -136,7 +136,7 @@ const MEMORY_ENTITIES: Record<string, MemoryEntity> = {
     summary: "雨夜经营钟表铺的年轻掌柜。",
     world_id: "W0",
     properties: { 职业: "钟表铺掌柜", 初次出场: "ch.1" },
-    relations: [{ uid: "entity-clock", name: "三点十七分的铜钟", type: "物品", relation: "保管" }],
+    relations: [{ uid: "entity-clock", name: "三点十七分的铜钟", type: "outgoing", relation: "保管" }],
   },
   "entity-clock": {
     uid: "entity-clock",
@@ -145,7 +145,7 @@ const MEMORY_ENTITIES: Record<string, MemoryEntity> = {
     summary: "停在三点十七分、会引发时间异常的铜钟。",
     world_id: "W0",
     properties: { 状态: "停在三点十七分", 来源: "老人交付" },
-    relations: [{ uid: "entity-shenyan", name: "沈砚", type: "人物", relation: "由其保管" }],
+    relations: [{ uid: "entity-shenyan", name: "沈砚", type: "incoming", relation: "保管" }],
   },
 };
 

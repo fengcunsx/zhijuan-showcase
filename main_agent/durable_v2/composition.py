@@ -532,6 +532,7 @@ def compose_turn_coordinator(
         effect_approval=effect_approval,
     )
     completion = TurnCompletionService(
+        approval_reply=novel.approval_reply if novel else None,
         store=store, services=services,
         approval_preview=assembly.providers.approval_preview,
         effect_approval=effect_approval,

@@ -184,7 +184,9 @@ function EntityPanel({ entity, loading, error, onBack, onReference }: {
           <div className="entity-section-title">关系</div>
           {entity.relations.map((relation) => (
             <div className="entity-relation" key={`${relation.uid}:${relation.relation}`}>
-              <span>{relation.relation}</span><strong>{relation.name}</strong>
+              <span>{relation.relation}</span>
+              <strong>{relation.type === "incoming" ? `${relation.name} → ${entity.name}`
+                : relation.type === "outgoing" ? `${entity.name} → ${relation.name}` : relation.name}</strong>
             </div>
           ))}
         </div>

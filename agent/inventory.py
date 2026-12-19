@@ -55,6 +55,7 @@ class InventoryController:
         self.aliases.clear()
         self.state.pop("alignment_table", None)
         self.state.pop("inventory_step", None)
+        self.state.pop("inventory_revisions", None)
 
     def record_entities(self, entities: list[dict]) -> dict:
         """Publish or replace S2's first step before the second step is recorded.
@@ -90,6 +91,21 @@ class InventoryController:
         return {"ok": True, "recorded": {key: len(rows) for key, rows in self.state["pending"].items()},
                 "alignment_table": self.state["alignment_table"]}
 
+    def prepare_revision(self, corrected: dict) -> dict:
+        """Validate a copied relation against the current chapter's canonical names.
+
+        Clearing an old edge binding forces coverage to recheck the corrected
+        endpoints. Invalid references raise ValueError before state changes.
+        """
+        if not self.recorded:
+            raise ValueError("请先完成本章盘点")
+        corrected.pop("covered_uid", None)
+        if not corrected.get("withdrawn"):
+            aligned = {"entities": deepcopy(self.state["pending"]["entities"]),
+                       "relations": [corrected], "events": [], "updates": []}
+            self._canonicalize(aligned, self._require_log())
+        return corrected
+
     def _check_step(self, entities):
         if self.recorded:
             raise ValueError("本章清单已登记；不要重复盘点，请继续落库和覆盖自检")
@@ -106,6 +122,8 @@ class InventoryController:
             raise ValueError("盘点前必须由宿主开启本章抽取")
         for key, rows in buckets.items():
             for row in rows or []:
+                if "withdrawn" in row or "covered_uid" in row:
+                    raise ValueError("盘点不可直接指定撤回或覆盖结果")
                 item = deepcopy(row)
                 if key == "entities" and item.get("type") == "事件":
                     raise ValueError("entities 不接受 type=事件；请放 events，提供 name、participants、status")

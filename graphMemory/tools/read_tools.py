@@ -536,7 +536,7 @@ def get_related(
         " [r IN relationships(path) | type(r)] AS rel_path, "
         " [n IN nodes(path) | n.name] AS node_path, "
         " [n IN nodes(path) | n.uid] AS node_uids, "
-        " [r IN relationships(path) | {relation: type(r), role: coalesce(r.role, ''), description: coalesce(r.description, ''), history: r.fact_metadata_history, story_from: coalesce(r.story_from, 0), story_until: coalesce(r.story_until, ''), valid_from: coalesce(r.valid_from, ''), valid_until: coalesce(r.valid_until, '')}] AS edge_details "
+        " [r IN relationships(path) | {source_uid: startNode(r).uid, target_uid: endNode(r).uid, relation: type(r), role: coalesce(r.role, ''), description: coalesce(r.description, ''), history: r.fact_metadata_history, story_from: coalesce(r.story_from, 0), story_until: coalesce(r.story_until, ''), valid_from: coalesce(r.valid_from, ''), valid_until: coalesce(r.valid_until, '')}] AS edge_details "
         " LIMIT $limit"
     )
 
@@ -578,6 +578,9 @@ def get_related(
         edge_details = []
         for edge in data.get("edge_details", []):
             edge = dict(edge)
+            uids = data.get("node_uids") or ()
+            if edge.get("source_uid") and len(uids) > len(edge_details):
+                edge["direction"] = "outgoing" if edge["source_uid"] == uids[len(edge_details)] else "incoming"
             edge["role"], edge["description"] = fact_metadata_at(
                 edge.pop("history", None), chapter=chapter,
                 role=edge["role"], description=edge["description"],
@@ -698,6 +701,8 @@ def get_paths(
                 rel.get("valid_until"), rel.get("story_until"), chapter,
             )
             rels.append({
+                "direction": "outgoing" if rel.start_node == path.nodes[len(rels)] else "incoming",
+                "source_uid": rel.start_node.get("uid"), "target_uid": rel.end_node.get("uid"),
                 "relation": type(rel).__name__,
                 "role": rel.get("role", ""),
                 "description": rel.get("description", ""),

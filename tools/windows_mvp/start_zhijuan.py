@@ -73,14 +73,11 @@ def init_workspace(path: Path) -> None:
     """
     from workspace.workspace_manager import WorkspaceManager
 
-    path.mkdir(parents=True, exist_ok=True)
     manager = WorkspaceManager(path)
-    if any(path.iterdir()):
-        missing = manager.validate_workspace()
-        if missing:
-            raise ValueError(f"目录已有文件但不是完整的 织卷 工作区：{path}")
-        return
-    manager.init_workspace(path.name)
+    if path.exists() and any(path.iterdir()):
+        manager.open_existing()
+    else:
+        manager.init_workspace(path.name)
 
 
 def first_workspace(local: Path) -> tuple[Path, str]:

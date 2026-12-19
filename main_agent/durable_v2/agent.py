@@ -92,6 +92,7 @@ from main_agent.durable_v2.contracts import (
     subagent_authorization_ref,
     tool_authorization_ref,
 )
+from main_agent.persistence.task_dispatch import dispatch_guard
 from main_agent.handler_cores.agent_attempt import (
     AgentRunner,
     agent_result_payload,
@@ -647,6 +648,7 @@ class MainAgentAdapter(_AgentAdapterBase):
             chapter prompt on its first attempt; on a resumed attempt it reads
             the concluded round and calls Runner resume with that decision.
         """
+        token = dispatch_guard.set(getattr(ports, "validate_dispatch", None))
         try:
             route = self.execution_route(prepared, ports)
             if isinstance(ports, NotificationInbox) and not (isinstance(ports, WorkerJournalSink) and ports.journal_enabled):
@@ -670,6 +672,8 @@ class MainAgentAdapter(_AgentAdapterBase):
                 runner=self._runner,
                 journal_enabled=isinstance(ports, WorkerJournalSink) and ports.journal_enabled,
             )
+        finally:
+            dispatch_guard.reset(token)
 
     def normalize(self, native: Any) -> NormalizedOutcome:
         """Map an Agent result (table in the module doc).

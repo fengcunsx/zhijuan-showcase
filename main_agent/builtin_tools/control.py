@@ -121,6 +121,7 @@ class SessionControlBackend:
         *,
         acceptance_harness: AcceptanceHarness | None = None,
         input_revision_provider=None,
+        execution_view: Callable[[str], dict | None] | None = None,
         max_results: int = 100,
         max_goal_chars: int = 10_000,
         max_control_output_bytes: int = 500_000,
@@ -157,6 +158,7 @@ class SessionControlBackend:
         self.context = context
         self.acceptance_harness = acceptance_harness or AcceptanceHarness()
         self.input_revision_provider = input_revision_provider
+        self.execution_view = execution_view
         self.max_results = max_results
         self.max_goal_chars = max_goal_chars
         self.max_control_output_bytes = max_control_output_bytes
@@ -283,7 +285,13 @@ class SessionControlBackend:
         task = self.store.load_state(self.context.session_id).tasks.get(task_id)
         if task is None:
             raise ExecutionPolicyError("task_not_found", "task does not exist in this session")
-        return record_to_dict(task)
+        return self._task_view(task)
+
+    def _task_view(self, task) -> dict:
+        """Join live execution on read. Never persist a second lifecycle on the Task."""
+        run_id = task.current_run_id
+        execution = self.execution_view(run_id) if run_id and self.execution_view else None
+        return {**record_to_dict(task), "execution": execution, "has_candidate": task.has_candidate}
 
     def task_list(self, *, include_terminal: bool = False, limit: int = 50) -> dict:
         """List Tasks in stable creation order, optionally including terminal records.
@@ -314,7 +322,7 @@ class SessionControlBackend:
             ]
         ordered = sorted(tasks, key=lambda item: (item.created_at, item.task_id))
         return {
-            "tasks": [record_to_dict(item) for item in ordered[:bound]],
+            "tasks": [self._task_view(item) for item in ordered[:bound]],
             "truncated": len(ordered) > bound,
         }
 
@@ -390,7 +398,8 @@ class SessionControlBackend:
             )
             assert finding.state is VerificationState.DONE and finding.result is not None
             return dict(finding.result)
-        return {"task": self.task_get(task_id), "revision": event.revision}
+        return {"task": record_to_dict(self.store.load_state(self.context.session_id).tasks[task_id]),
+                "revision": event.revision}
 
     def task_cancel(
         self, task_id: str, *, reason: str = '',
@@ -500,7 +509,7 @@ class SessionControlBackend:
             for event in self.store.events(self.context.session_id, task_id=task_id))
         if declared:
             raise ExecutionPolicyError('chapter_review_use_mailbox',
-                'This chapter executor is waiting for review. Use task.request_approval to ask the user, then agent.reply to relay the recorded decision. For a MainAgent return use agent.reply(revise); do not use task.decide to spend or bypass user revision budgets.')
+                'This chapter executor is waiting for review. Use task.request_approval to ask the user, approval is delivered automatically. For a MainAgent return use agent.reply(revise); do not use task.decide to spend or bypass user revision budgets.')
 
     def task_request_approval(self, task_id: str) -> dict:
         """Record host acceptance evidence and request exact candidate review.
@@ -633,7 +642,7 @@ class SessionControlBackend:
         """
         state = self.store.load_state(self.context.session_id)
         task = state.tasks.get(task_id)
-        if task is None or task.status != TaskStatus.VERIFYING:
+        if task is None or not task.has_candidate:
             raise ExecutionPolicyError(
                 "task_not_verifying", "Task has no current candidate"
             )
@@ -855,7 +864,7 @@ class SessionControlBackend:
                 ``result = backend._restore_task_decision_result(task_id="task-outline-50", plan=decision_plan)``
         """
         response = dict(plan.response)
-        response["task"] = self.task_get(task_id)
+        response["task"] = record_to_dict(self.store.load_state(self.context.session_id).tasks[task_id])
         return response
 
     def task_decide(
@@ -1092,7 +1101,7 @@ class SessionControlBackend:
             task_id: Durable Task ID in the backend's configured Session.
 
         Returns:
-            Current ``TaskRecord`` when its status is exactly ``TaskStatus.VERIFYING``.
+            Current ``TaskRecord`` when it has a current candidate.
 
         Raises:
             ExecutionPolicyError: The Task is absent or is not currently verifying.
@@ -1100,7 +1109,7 @@ class SessionControlBackend:
         Example:
             After the outline worker submits a candidate, ``backend._verifying_task("task-outline-50")`` returns that Task before deterministic acceptance checks run."""
         task = self.store.load_state(self.context.session_id).tasks.get(task_id)
-        if task is None or task.status != TaskStatus.VERIFYING:
+        if task is None or not task.has_candidate:
             raise ExecutionPolicyError("task_not_verifying", "Task has no current candidate")
         return task
 

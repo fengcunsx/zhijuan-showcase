@@ -629,14 +629,14 @@ class GraphToolLayer:
 
     def _add_fact(self, source, target, relation, role="", description="", valid_from="",
                   world_id=None, anchor_event_uid="", anchor_position="", placement=None,
-                  reading=None):
+                  reading=None, atypical_reason=""):
         """Resolve a fact's endpoints and collect the scoped Writer's result."""
         world = self._world(world_id)
         story = self._story_options(
             world, placement, anchor_event_uid=anchor_event_uid, anchor_position=anchor_position,
         )
         return self._collect(self.writer.add_fact(
-            self._uid(source, world), self._uid(target, world), relation, role=role,
+            self._uid(source, world), self._uid(target, world), relation, role=role, atypical_reason=atypical_reason or "",
             description=description, valid_from=valid_from or self.current_chapter,
             novel_id=self.novel_id, world_id=world, reading=reading, **story,
         ))
@@ -1151,6 +1151,7 @@ class GraphToolLayer:
                     "description": "关系类型；方向读作 <source> 关系 <target>。"
                                    "RELATED_TO 无方向语义、无法被校验，仅作兜底。",
                 },
+                "atypical_reason": {"type": "string", "maxLength": 500, "description": "仅确认非常规类型组合时填写原文依据。普通写入省略，收到提醒后核对再决定。"},
                 "role": {"type": "string", "description": "角色，如「大弟子」"},
                 "description": {"type": "string"},
                 "valid_from": {"type": "string", "description": "可省，默认本章"},

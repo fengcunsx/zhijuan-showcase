@@ -4,13 +4,19 @@
 
 **Zhijuan is a local writing workspace for long-form fiction.** Work with agents to look up story details, draft chapters, review changes, and save approved text and story memory.
 
+**[▶ Watch the 89-second demo · From co-writing to chapter approval and memory updates](https://fengcunsx.github.io/zhijuan-showcase/zhijuan-demo.mp4)**
+
+Recorded on alpha.4 with Chinese narration and subtitles.
+
+[Download for Windows](https://github.com/fengcunsx/zhijuan-showcase/releases/download/v0.3.0-alpha.5/Zhijuan-Windows.zip) · [v0.3.0-alpha.5](https://github.com/fengcunsx/zhijuan-showcase/releases/tag/v0.3.0-alpha.5)
+
 ## Product walkthrough
 
 These screenshots come from the same run of the first chapter of the original story *Letters from Fog Harbor*, on December 8, 2026. The local application used a live model and an isolated Neo4j instance.
 
 **Review the draft.** The author inspects the proposed chapter and can approve it or request revisions. The final draft exceeded the requested length and was approved after review. The saved text was checked against the approved version.
 
-![Zhijuan showing the chapter draft and the approval controls](assets/readme/chapter-review.png)
+[![Zhijuan showing the chapter draft and the approval controls](assets/readme/chapter-review.png)](https://fengcunsx.github.io/zhijuan-showcase/zhijuan-demo.mp4)
 
 **See what was committed.** The bottom status card confirms that chapter 1 was committed. The Change Log lists characters, places, events, and relationships extracted from the chapter.
 

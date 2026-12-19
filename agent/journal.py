@@ -180,7 +180,7 @@ class RunJournal:
             return
         from agent.mailbox import MailboxControl
         if isinstance(self.sink, MailboxControl):
-            host.state['pending_decisions'] = json.loads(self.sink.mailbox_command('{"operation":"status"}'))
+            host.state['pending_decisions'] = json.loads(self.sink.mailbox_command('{"operation":"sync_inbox"}'))
         items = json.loads(self.sink.read_mailbox())
         for item in items:
             host.cm.add_user(item['content'])

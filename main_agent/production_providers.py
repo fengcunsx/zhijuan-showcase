@@ -219,7 +219,7 @@ def build(config: Mapping[str, Any]) -> RuntimeProviders:
     from main_agent.chapter_submission import submitted_hard_check
     from main_agent.chapter_review import HostChapterReviewer
     from main_agent.chapter_review_graph import BindingGraphFacts
-    memory_bindings = (*_workspace_reads(settings.get("workspace")), *_graph_reads(settings, redactor), *project.bindings)
+    memory_bindings = (*_workspace_reads(settings.get("workspace"), settings.get("novel")), *_graph_reads(settings, redactor), *project.bindings)
     from main_agent.graph_connection import GraphConnection
     from main_agent.production_chapter_commit import chapter_commit_factory, chapter_execution, chapter_dependency_probe
     from main_agent.production_memory_edit import ProductionMemoryEditProvider
@@ -317,7 +317,7 @@ def _read_audit(settings: Mapping[str, str], kind: ReadAuditKind) -> ReadAudit:
     return lambda evidence: sink(asdict(evidence))
 
 
-def _workspace_reads(workspace: str | None) -> tuple[ToolBinding, ...]:
+def _workspace_reads(workspace: str | None, novel: str | None = None) -> tuple[ToolBinding, ...]:
     """Compose only Workspace bindings whose declared effect ceiling is read.
 
     Args:
@@ -331,7 +331,11 @@ def _workspace_reads(workspace: str | None) -> tuple[ToolBinding, ...]:
         return ()
     from workspace import WorkspaceManager, WorkspaceToolLayer
 
-    layer = WorkspaceToolLayer(WorkspaceManager(workspace))
+    from functools import partial
+    from orchestration.journal import ChapterJournalStore
+
+    finalized = partial(ChapterJournalStore(workspace).finalized_chapters, novel) if novel else None
+    layer = WorkspaceToolLayer(WorkspaceManager(workspace), finalized=finalized)
     return tuple(binding for capability in layer.capabilities.capability_ids()
                  if (binding := layer.capabilities.get(capability)) is not None
                  and binding.policy.possible_effects == frozenset({"read"}))

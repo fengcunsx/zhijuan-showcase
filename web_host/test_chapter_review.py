@@ -25,7 +25,7 @@ class _Store:
 def _fixture():
     task = SimpleNamespace(
         task_id="task-chapter-4",
-        status=TaskStatus.VERIFYING,
+        status=TaskStatus.OPEN,
         candidate={"result": {"payload": {
             "title": "木匣里的钟",
             "text": "雨停了。\n\n沈砚打开木匣，铜钟停在三点十七分。",

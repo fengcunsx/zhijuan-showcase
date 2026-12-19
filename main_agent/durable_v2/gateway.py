@@ -93,6 +93,7 @@ class DurableGateway:
         idempotency_key: str | None = None,
         completion_delivery: CompletionDelivery = CompletionDelivery.NONE,
         completion_recipient_run_id: str | None = None,
+        attachment=None, live_limit: int = 1,
     ) -> CreateRunResult:
         """Create or idempotently replay a Run after resolving its trusted adapter binding and recovery policy.
 
@@ -132,6 +133,9 @@ class DurableGateway:
             completion_delivery=completion_delivery,
             completion_recipient_run_id=completion_recipient_run_id,
         )
+        if attachment is not None:
+            return self.commands.create_run(request, now_us=self.clock.now_us(),
+                participant=attachment, limit=live_limit)
         return self.commands.create_run(request, now_us=self.clock.now_us())
 
     def _creation_binding(self, run_id: str, kind: RunKind, adapter_id: str) -> AdapterBinding:

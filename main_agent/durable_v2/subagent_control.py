@@ -14,9 +14,8 @@ legacy supervisor applied are kept, each at the same point:
   suspension allows ``respond``; an approval must name the exact suspension;
 * the projection handed back is the same bounded dictionary as before.
 
-A delegated SubAgent is an independent root Run that records the delegating
-Agent Run as its creator — provenance only. The parent submits work and may
-stop it through this port; it does not own it.
+A delegated SubAgent belongs to the dispatching Run. Standalone calls without
+a parent retain their independent root. Completion delivery is separate.
 
 The session is always the Run's own or the one a bound view was made for
 (ruling Q19).
@@ -46,6 +45,7 @@ from durable_control.model.enums import (
 )
 from durable_control.model.run import Run
 from durable_control.model.wait import Wait
+from main_agent.persistence.task_dispatch import TaskDispatch
 from main_agent.child_reconciliation import child_reconciliation_summaries
 from main_agent.effect_approval import EffectApprovalSource
 from main_agent.durable_v2.contracts import SUBAGENT_ID, subagent_authorization_ref
@@ -193,6 +193,7 @@ class V2SubAgentControl:
         task_id: str,
         definition_id: str,
         parent_agent_run_id: str | None = None,
+        dispatch: TaskDispatch | None = None,
     ) -> dict[str, Any]:
         """Delegate a Task to a SubAgent, or replay an identical delegation.
 
@@ -213,7 +214,11 @@ class V2SubAgentControl:
             returns a projection with that Task ID, the pinned outline-check
             definition digest, and its initial durable Run status.
 """
-        brief = self._task_briefs(session_id)(task_id)
+        provider = self._task_briefs(session_id)
+        if dispatch and hasattr(provider, "for_dispatch"):
+            brief = provider.for_dispatch(task_id, dispatch.number)
+        else:
+            brief = provider(task_id)
         if parent_agent_run_id is not None:
             brief = replace(brief, parent_agent_run_id=parent_agent_run_id)
         definition = self._definitions.resolve(definition_id)
@@ -224,6 +229,8 @@ class V2SubAgentControl:
             "task_brief": brief.identity_payload(),
             "task_brief_digest": brief.digest,
         }
+        if dispatch is not None:
+            identity["execution_attempt"] = dispatch.number
         run_id = derive_run_id(
             RunKind.SUBAGENT,
             f"subagent:{task_id}:{definition.id}:{definition.version}",
@@ -243,6 +250,8 @@ class V2SubAgentControl:
             authorization_ref=subagent_authorization_ref(identity["task_brief"]),
             task_id=task_id,
             created_by_run_id=parent_agent_run_id,
+            owner_run_id=(parent_agent_run_id if existing is None or existing.root_run_id != existing.run_id else None),
+            attachment=dispatch, live_limit=self._max_concurrent,
             completion_delivery=(existing.completion_delivery if existing is not None else
                                  CompletionDelivery.NOTIFY if parent_agent_run_id else CompletionDelivery.NONE),
             completion_recipient_run_id=(existing.completion_recipient_run_id if existing is not None else parent_agent_run_id),
@@ -510,6 +519,14 @@ class V2SubAgentControl:
         if len(live) >= self._max_concurrent:
             raise SubAgentError("concurrency_limit", "SubAgent concurrency limit reached")
 
+    def execution_view(self, session_id: str, run_id: str) -> dict[str, Any] | None:
+        """Read lifecycle metadata only for this Session's bound SubAgent."""
+        run = self._gateway.find(run_id)
+        if run is None or run.session_id != session_id or run.kind != RunKind.SUBAGENT:
+            return None
+        return {"run_id": run_id, "stage": str(run.stage), "status": _run_status(run),
+                **_execution_metadata(run)}
+
     def _run(self, run_id: str) -> Run:
         """Run the internal ``run`` step.
 
@@ -719,7 +736,8 @@ class SessionSubAgentControl:
         self._session_id = session_id
 
     async def spawn(
-        self, *, task_id: str, definition_id: str, parent_agent_run_id: str | None = None
+        self, *, task_id: str, definition_id: str, parent_agent_run_id: str | None = None,
+        dispatch: TaskDispatch | None = None,
     ) -> dict[str, Any]:
         """Delegate a Task of this session; see :meth:`V2SubAgentControl.spawn`.
 
@@ -744,7 +762,7 @@ class SessionSubAgentControl:
             self._session_id,
             task_id=task_id,
             definition_id=definition_id,
-            parent_agent_run_id=parent_agent_run_id,
+            parent_agent_run_id=parent_agent_run_id, dispatch=dispatch,
         )
 
     async def send(self, *, agent_run_id: str, message: str) -> dict[str, Any]:

@@ -1080,59 +1080,6 @@ wheels = [
 ]
 
 [[package]]
-name = "novelagi"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "dill" },
-    { name = "neo4j" },
-    { name = "openai" },
-    { name = "pydantic" },
-    { name = "python-dotenv" },
-    { name = "python-frontmatter" },
-    { name = "pyyaml" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "pyright" },
-    { name = "pytest" },
-    { name = "pytest-xdist" },
-]
-legacy = [
-    { name = "langchain" },
-    { name = "langchain-openai" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "sentence-transformers" },
-]
-web = [
-    { name = "fastapi" },
-    { name = "uvicorn" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "dill", specifier = ">=0.4,<1" },
-    { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.115,<1" },
-    { name = "langchain", marker = "extra == 'legacy'", specifier = ">=0.3,<2" },
-    { name = "langchain-openai", marker = "extra == 'legacy'", specifier = ">=0.3,<2" },
-    { name = "neo4j", specifier = ">=5.20,<7" },
-    { name = "numpy", marker = "extra == 'legacy'", specifier = ">=1.24,<3" },
-    { name = "openai", specifier = ">=1.0,<3" },
-    { name = "pydantic", specifier = ">=2.4,<3" },
-    { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1,<2" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<10" },
-    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6,<4" },
-    { name = "python-dotenv", specifier = ">=1.0,<2" },
-    { name = "python-frontmatter", specifier = ">=1.1,<2" },
-    { name = "pyyaml", specifier = ">=6.0,<7" },
-    { name = "sentence-transformers", marker = "extra == 'legacy'", specifier = ">=2.7,<6" },
-    { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.30,<1" },
-]
-provides-extras = ["web", "dev", "legacy"]
-
-[[package]]
 name = "numpy"
 version = "2.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -3077,6 +3024,59 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/1e/aa/0dbefd42116b6bd2fc96cbcf7836ff6d4241b1fead407ced196a5cb9b7a8/xxhash-4.1.0-pp312-pypy312_pp80-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:149940775d6a279baed5d90f1166a6c549443a3d4e922b3d6ded8bc6f491aae1", size = 47870, upload-time = "2026-11-09T13:47:28.986Z" },
     { url = "https://files.pythonhosted.org/packages/7b/85/97067532c82bee004bad078f5537a70de8ebc2b0f72e5e32ed489d033e31/xxhash-4.1.0-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:9917577060294726864d10ad8953f797e0c5b601ce0d95c82eaeba57df8ddae9", size = 95367, upload-time = "2026-11-09T13:47:31.937Z" },
 ]
+
+[[package]]
+name = "zhijuan"
+version = "0.3.0a5"
+source = { editable = "." }
+dependencies = [
+    { name = "dill" },
+    { name = "neo4j" },
+    { name = "openai" },
+    { name = "pydantic" },
+    { name = "python-dotenv" },
+    { name = "python-frontmatter" },
+    { name = "pyyaml" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "pyright" },
+    { name = "pytest" },
+    { name = "pytest-xdist" },
+]
+legacy = [
+    { name = "langchain" },
+    { name = "langchain-openai" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "sentence-transformers" },
+]
+web = [
+    { name = "fastapi" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "dill", specifier = ">=0.4,<1" },
+    { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.115,<1" },
+    { name = "langchain", marker = "extra == 'legacy'", specifier = ">=0.3,<2" },
+    { name = "langchain-openai", marker = "extra == 'legacy'", specifier = ">=0.3,<2" },
+    { name = "neo4j", specifier = ">=5.20,<7" },
+    { name = "numpy", marker = "extra == 'legacy'", specifier = ">=1.24,<3" },
+    { name = "openai", specifier = ">=1.0,<3" },
+    { name = "pydantic", specifier = ">=2.4,<3" },
+    { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1,<2" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<10" },
+    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6,<4" },
+    { name = "python-dotenv", specifier = ">=1.0,<2" },
+    { name = "python-frontmatter", specifier = ">=1.1,<2" },
+    { name = "pyyaml", specifier = ">=6.0,<7" },
+    { name = "sentence-transformers", marker = "extra == 'legacy'", specifier = ">=2.7,<6" },
+    { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.30,<1" },
+]
+provides-extras = ["web", "dev", "legacy"]
 
 [[package]]
 name = "zstandard"

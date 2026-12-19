@@ -23,6 +23,7 @@ class DraftInputs:
     revisions: dict[str, str]
     default_chars: int
     max_chars: int = 6000
+    min_chars: int = 1000
 
     @property
     def digest(self) -> str:
@@ -88,29 +89,31 @@ class LocalDraftWorkspace:
         revisions, lengths = self._capture_sources()
         for relative in draft_paths:
             revisions[relative] = hashlib.sha256(self._draft_path(relative).read_bytes()).hexdigest()
-        return DraftInputs(revisions, self._default_length(lengths), self._max_chars(revisions))
+        low, high = self._bounds(revisions)
+        return DraftInputs(revisions, max(low, min(high, self._default_length(lengths))), high, low)
 
-    def _max_chars(self, revisions: dict[str, str]) -> int:
+    def _bounds(self, revisions: dict[str, str]) -> tuple[int, int]:
         """Read per-novel limits only from the already bounded source snapshot.
 
         Raises:
-            ExecutionPolicyError: The JSON object or integer upper bound is invalid.
+            ExecutionPolicyError: The JSON object or integer length bounds are invalid.
         """
         relative = "settings/drafting.json"
         if relative not in revisions:
-            return 6000
+            return 1000, 6000
         raw = (self.root / relative).read_bytes()
         if hashlib.sha256(raw).hexdigest() != revisions[relative]:
             raise ExecutionPolicyError("draft_settings_changed", "settings/drafting.json changed during snapshot; retry brief confirmation.")
         try:
             value = json.loads(raw)
             maximum = value.get("max_chars", 6000) if isinstance(value, dict) else None
-            if type(maximum) is not int or maximum < 1000:
+            minimum = value.get("min_chars", 1000) if isinstance(value, dict) else None
+            if type(minimum) is not int or type(maximum) is not int or not 200 <= minimum <= maximum <= 20000:
                 raise ValueError("invalid bound")
         except (ValueError, UnicodeError):
             raise ExecutionPolicyError("draft_settings_invalid",
-                'Set settings/drafting.json to a JSON object with integer max_chars >= 1000, for example {"max_chars": 6000}; no source was changed.') from None
-        return maximum
+                'Set settings/drafting.json to a JSON object with integers 200 <= min_chars <= max_chars <= 20000 (default min_chars=1000 requires max_chars >= 1000), for example {"min_chars": 500, "max_chars": 6000}; no source was changed.') from None
+        return minimum, maximum
 
     def committed_chapters(self) -> tuple[int, ...]:
         """Return only chapter numbers backed by canonical chapter files."""

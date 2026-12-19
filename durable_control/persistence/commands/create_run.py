@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, Protocol
 
 from control_plane.database import ControlDatabase
 from durable_control.errors import PreconditionFailed
@@ -140,6 +140,35 @@ class CreateRunResult:
     root_run_id: str
     owner_run_id: str | None
     outcome: CommandOutcome
+
+class CreationParticipant(Protocol):
+    """Host callbacks share the creation transaction. Neither may commit."""
+
+    def validate(self, connection: sqlite3.Connection, request: CreateRunRequest) -> None: ...
+    def publish(self, connection: sqlite3.Connection, run_id: str) -> None: ...
+
+
+def open_attached_run(database: ControlDatabase, request: CreateRunRequest, *,
+                      now_us: int, participant: CreationParticipant, limit: int) -> CreateRunResult:
+    """Atomically admit a child and publish its application binding.
+
+    Roll back Run, ownership, receipt and events together on any failed check.
+    The existing create receipt owns replay and never charges a second slot.
+    """
+    def write(connection: sqlite3.Connection) -> CreateRunResult:
+        participant.validate(connection, request)
+        result = create_run_participant(connection, request, now_us=now_us)
+        if result.outcome.wrote_rows:
+            count = connection.execute(
+                "SELECT count(*) FROM durable_runs WHERE session_id=? AND kind=? AND stage!='TERMINAL'",
+                (request.session_id, str(request.kind)),
+            ).fetchone()[0]
+            if count > limit:
+                raise PreconditionFailed("concurrency_limit")
+            participant.publish(connection, result.run_id)
+        return result
+    return internals.commit(database, write)
+
 
 def open_create_run(
     database: ControlDatabase,

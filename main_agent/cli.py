@@ -89,7 +89,7 @@ def _pause_message(result: TurnResult, state: Any) -> str:
     tasks = getattr(state, 'tasks', {})
     if any(any(check.get('check_id') == 'chapter.draft.hard'
                for check in task.acceptance_spec.get('required_checks', ()))
-           and task.status.value in {'verifying', 'paused'} for task in tasks.values()):
+           and (task.has_candidate or task.status.value == 'paused') for task in tasks.values()):
         return '宿主说明：本轮等待章节工作流处理，原因与下一步见下方章节状态。'
     if (result.status == "paused_user" and turn and turn.pause_reason
             and last_run and last_run.status == "failed"):
@@ -639,6 +639,8 @@ def _compose(args: argparse.Namespace, audit: Path) -> ChatRuntime:
     from main_agent.production_providers import build
     from main_agent.runtime_config import MainAgentRuntimeConfig
 
+    from workspace import WorkspaceManager
+    WorkspaceManager(args.workspace).open_existing()
     providers = build({"model": resolve_model(args.model), "workspace": str(args.workspace.resolve()),
                        "novel": args.novel, "audit_path": str(audit.resolve())})
     runtime = create_main_agent_runtime(MainAgentRuntimeConfig(

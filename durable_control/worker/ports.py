@@ -354,6 +354,13 @@ class WorkerCommandPort:
         finally:
             connection.close()
 
+    def validate_dispatch(self, connection, parent_id: str) -> None:
+        """Reject stale or foreign Workers within the child creation transaction."""
+        run, _ = internals.require_worker_fence(connection, self._identity.fence,
+            allowed_stages=frozenset({AttemptStage.RUNNING}))
+        if run["run_id"] != parent_id or run["stage"] != "RUNNING":
+            raise PreconditionFailed("dispatch requires its running parent")
+
     def mailbox_command(self, command_json: str, publisher) -> str:
         """Enlist a trusted application mailbox under the current RUNNING fence.
 

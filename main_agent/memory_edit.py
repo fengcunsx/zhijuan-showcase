@@ -149,10 +149,12 @@ class MemoryEditDispatch:
         elif MemoryEditRequest.from_dict(saved[0][REQUEST_ARTIFACT]) != request or saved[0]["repair"] != repair:
             raise ValueError("a replayed memory edit task changed its request")
         else:
-            started = next((event for event in self.store.events(self.context.session_id, task_id=task_id)
-                            if event.event_type == EventType.AGENT_RUN_STARTED), None)
-            if started is not None:
-                return await self.child.agent_result(str(started.payload["agent_run_id"]))
+            state = self.store.load_state(self.context.session_id)
+            task = state.tasks[task_id]
+            if task.current_run_id:
+                return await self.child.agent_result(task.current_run_id)
+            if not task.unassigned:
+                return {"task_id": task_id, "status": task.status.value, "candidate_digest": task.candidate_digest}
         return await self.child.agent_spawn(task_id, DEFINITION_ID)
 
     async def _read_world_directory(self) -> tuple[dict[str, str], ...]:

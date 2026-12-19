@@ -26,7 +26,7 @@ from durable_control.model.reconciliation import Reconciliation
 from durable_control.model.run import Run
 from durable_control.model.wait import Wait
 from durable_control.persistence import commands
-from durable_control.persistence.commands.create_run import CreateRunRequest, CreateRunResult
+from durable_control.persistence.commands.create_run import CreateRunRequest, CreateRunResult, CreationParticipant, open_attached_run
 from durable_control.persistence.commands.request_cancel import (
     CancelRequest,
     CancelRequestResult,
@@ -60,7 +60,8 @@ class CallerCommands:
 
     database: ControlDatabase
 
-    def create_run(self, request: CreateRunRequest, *, now_us: int) -> CreateRunResult:
+    def create_run(self, request: CreateRunRequest, *, now_us: int,
+                   participant: CreationParticipant | None = None, limit: int = 0) -> CreateRunResult:
         """Create a Run, or replay the creation of an identical one.
 
         Args:
@@ -83,6 +84,8 @@ class CallerCommands:
             ``now_us=1_800_000_000_000_000``; the result uses that id for both
             ``run_id`` and ``root_run_id`` and has ``owner_run_id=None``.
         """
+        if participant is not None:
+            return open_attached_run(self.database, request, now_us=now_us, participant=participant, limit=limit)
         return commands.open_create_run(self.database, request, now_us=now_us)
 
     def answer_wait(self, submission: WaitSubmission, *, now_us: int) -> SettleWaitResult:

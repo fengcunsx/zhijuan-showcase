@@ -75,9 +75,11 @@ class NovelCommitQuery:
     def __init__(self, records: CommitRecords, runs: CommitRuns, journals: CommitJournals):
         self.records, self.runs, self.journals = records, runs, journals
 
-    def statuses(self) -> tuple[NovelCommitStatus, ...]:
-        """Return fresh states; no Session append or model narration is consulted."""
-        return tuple(self.status(intent) for intent in self.records.all() if intent.attempts or intent.blocked_dependencies)
+    def statuses(self, *, novel_id: str | None = None) -> tuple[NovelCommitStatus, ...]:
+        """Read fresh evidence for one novel, or the entire workspace for admission gates."""
+        return tuple(self.status(intent) for intent in self.records.all()
+                     if (intent.attempts or intent.blocked_dependencies)
+                     and (novel_id is None or intent.request["chapter_request"]["novel_id"] == novel_id))
 
     def status(self, intent: CommitIntent) -> NovelCommitStatus:
         """Project one approved intent from admission or execution evidence.

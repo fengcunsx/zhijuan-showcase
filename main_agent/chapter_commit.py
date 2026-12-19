@@ -185,7 +185,7 @@ class ChapterCommitBackend:
         chapter = accepted_chapter(self.store, session, draft)
         volume = commit_origin(self.store, session, tasks[0].task_id)["volume"] if tasks else self.location.commit_volume(chapter.chapter)
         digest = content_digest(chapter.request(volume))
-        target = (tasks[-1].task_id if tasks and tasks[-1].status.value in {"ready", "verifying", "running", "completed"}
+        target = (tasks[-1].task_id if tasks and tasks[-1].status.value in {"open", "completed"}
                   else _commit_task_id(digest, len(tasks) + 1))
         return {"draft_task_id": arguments["draft_task_id"], "before": [record.task_id for record in tasks],
                 "states": {record.task_id: record.status.value for record in tasks},
@@ -241,14 +241,14 @@ class ChapterCommitBackend:
         existing = commit_tasks(self.store, session, draft_task_id)
         if existing:
             previous = existing[-1]
-            if previous.status.value in {"completed", "running"}:
+            if previous.status.value == "completed":
                 return {"service_task_id": previous.task_id, "status": previous.status.value,
                         "request_digest": commit_origin(self.store, session, previous.task_id)["request_digest"],
                         "message": "提交任务已存在；以宿主服务状态和编排器结果为准，不重复创建。"}
         volume = commit_origin(self.store, session, existing[0].task_id)["volume"] if existing else self.location.commit_volume(chapter.chapter)
         request = chapter.request(volume)
         self.location.require_commit(request['chapter_request'])
-        if existing and existing[-1].status.value in {"ready", "verifying"}:
+        if existing and existing[-1].status.value == "open":
             validate_commit(self.store, request, existing[-1].task_id)
             return await self._prepare(chapter, existing[-1].task_id, request)
         if existing:
@@ -259,7 +259,7 @@ class ChapterCommitBackend:
     async def _prepare(self, chapter: AcceptedChapter, task_id: str, request: dict) -> dict:
         """Resume metadata phases after interruption; never execute the canonical effect here."""
         session = chapter.session_id
-        if self.store.load_state(session).tasks[task_id].status.value == "ready":
+        if self.store.load_state(session).tasks[task_id].unassigned:
             await self.services.prepare_service(session, task_id, "chapter.commit", request, request_digest=content_digest(request))
         if not self._accepted(task_id):
             self._accept(task_id)
@@ -313,6 +313,6 @@ class ChapterCommitBackend:
         common = {"turn_id": self.tasks.context.turn_id, "task_id": task_id}
         self.store.append_many(chapter.session_id, (
             SessionEventDraft(EventType.TASK_CREATED, payload, HOST, **common),
-            SessionEventDraft(EventType.TASK_READY, {}, HOST, **common)),
+            ),
             expected_revision=self.store.load_state(chapter.session_id).session.event_revision)
         return task_id

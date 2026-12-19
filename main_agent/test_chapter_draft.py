@@ -24,7 +24,7 @@ from main_agent.events import EventType
 from main_agent.session_store import SessionStore
 
 
-INTENT = {"beats": ["林弦发现梦境里的线索"], "point_of_view": "第三人称限知", "tone": "悬疑克制", "target_chars": 400}
+INTENT = {"beats": ["林弦发现梦境里的线索"], "point_of_view": "第三人称限知", "tone": "悬疑克制", "target_chars": 1200}
 
 
 class Producer:
@@ -41,6 +41,8 @@ class Producer:
         # Simulate the trusted executor boundary; adversarial fixtures can still
         # inject failed evidence to prove the parent acceptance gate fails closed.
         definition = dict(draft_spec(ChapterBrief.parse(4, INTENT, 2000)).required_checks[0])
+        if hasattr(self, "store"):
+            definition = self.store.load_state("s").tasks[self.task_id].acceptance_spec["required_checks"][0]
         evidence = dict(ChapterSubmissionGate(definition).assess(self.payload).evidence)
         evidence.update(rejections=0, review_override=False)
         return {"agent_run_id": agent_run_id, "task_id": self.task_id, "status": "candidate_ready",
@@ -74,6 +76,7 @@ def setup(tmp_path, mode="ask", secret="credential-test-sentinel"):
     tasks = SessionControlBackend(store, context, acceptance_harness=AcceptanceHarness({"chapter.draft.hard": submitted_hard_check}),
                                   input_revision_provider=lambda task: workspace.snapshot().digest)
     producer = Producer()
+    producer.store = store
     agents = SubAgentControlBackend(store, context, producer)
     chapter = ChapterDraftBackend(store, tasks, agents, workspace, DRAFT_READS, SecretRedactor((secret,)).redact, mode,
                                   ArtifactBackend(tmp_path, store=store, context=replace(context, actor="chapter-draft-host")))
@@ -120,7 +123,7 @@ def test_brief_confirmation_precedes_task_and_exact_candidate_still_requires_app
                                       task.candidate_digest, report["harness_report_digest"])
         assert outcome["status"] == "awaiting_user_approval"
         state = f.store.load_state("s")
-        assert state.tasks[task_id].status.value == "verifying"
+        assert state.tasks[task_id].has_candidate
         assert state.approvals[outcome["approval_id"]].identity.subject_digest == task.candidate_digest
         assert not any(e.event_type == EventType.TASK_ACCEPTED for e in f.store.events("s"))
     asyncio.run(scenario())

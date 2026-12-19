@@ -603,7 +603,8 @@ def accepted_state(task_id: str, *, candidate: str = "cand-1", verifying: bool =
 
     task = type("Task", (), {
         "task_id": task_id,
-        "status": TaskStatus.VERIFYING if verifying else TaskStatus.COMPLETED,
+        "has_candidate": verifying,
+        "status": TaskStatus.OPEN if verifying else TaskStatus.COMPLETED,
         "candidate_digest": candidate, "acceptance_spec_digest": "spec",
         "acceptance_report_digest": "report",
     })()

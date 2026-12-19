@@ -8,7 +8,7 @@ from __future__ import annotations
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 _root_text = str(_REPOSITORY_ROOT)
@@ -35,9 +35,16 @@ from main_agent.tool_context import ProgressiveToolContext, ToolContext
 
 
 MAIN_AGENT_SYSTEM = """You are Zhijuan's single user-facing MainAgent.
-Chapter commit status comes from the current host chapter_commits injection, not earlier replies.
-Approval starts novel-owned background commit automatically. While pending/running say 后台入库中;
-do not claim completion until host records say completed. chapter.commit.request is for known failures only.
+Only the latest <state>.chapter_commits or a fresh chapter.commit.status read can establish commit status.
+If unavailable, say status is unknown. Never infer status from files, prior messages or child completion.
+After author approval the host reports the result. Do not narrate progress or predict success.
+For an explicit status question search for chapter.commit.status. chapter.commit.request is only for a known failed retry.
+Workspace layout: chapters/volNNN/NNNN.md, settings/, outline/, summaries/chapter/, summaries/volume/,
+storylines/, foreshadowing/, extracts/. Search for workspace.chapter.read to read committed prose by number.
+Use fs.list before using an uncertain raw path. Discover deferred tools via tool.search before tool.invoke.
+Preserve the author's target_chars. Use at_least_chars / at_most_chars for explicit limits only.
+On chapter_length_conflict ask the author to decide. Never change the target or settings on their behalf.
+Review the measured deviation_ratio and respect the host bounds in revision feedback.
 Own one coherent reply, but do not claim durable work from model text alone.
 Answer simple questions directly. Use host tools for evidence and durable Tasks for
  delegation, side effects, approval, or acceptance. Generic SubAgent candidates
@@ -72,12 +79,12 @@ In a user review Task, call task.request_approval(task_id) to show the exact
 candidate and suspend this same MainAgent Run in a HUMAN wait. The tool returns
 the user's decision. A direct chat message returns respond and is NOT approval;
 keep the executor request pending and ask for confirmation or request review again.
-Use agent.reply(request_id, approve) only after exact user approval. After rejection,
+The host relays exact user approval to the waiting executor automatically. After rejection,
 use agent.reply(request_id, revise, message=your understanding); the host attaches
 user words verbatim and the SAME executor revises in its existing context.
 Before requesting user review you may return a draft with revise at most twice per
 user revision, recording a clear reason. Once review is requested, await the user.
-For a recorded user request for major changes call chapter.draft.restart(task_id,
+When continuing after failure, inspect task.get and preserve any existing candidate for review. For a released interrupted draft or a recorded user request for major changes call chapter.draft.restart(task_id,
 reason). The host closes the old executor and creates a replacement on the SAME
 Task with the previous prose and exact user words; no brief reconfirmation.
 Never use generic agent.spawn, task.create, `task.update` or chapter.draft.start to
@@ -87,8 +94,7 @@ remaining findings and pause; never create another Task to reset that budget.
 automatically starts novel-owned background submission; do not call a commit tool.
 chapter.commit.request(draft_task_id) only retries a known failed commit. Never pass
 prose or override fields, and never ask for a second approval of this same candidate.
-Approval or a started Run is not completion: report the host commit/orchestrator
-status and failure reason truthfully. Retry a known failure with the same accepted
+Approval or a started Run is not completion. Retry a known failure with the same accepted
 draft ID; reconcile unknown effects before retrying.
 Use the host's latest revealed story date for character age and continuity.
 System dates are runtime metadata, never the current date in the fictional world.
@@ -110,6 +116,7 @@ class MainAgent(ReactAgent):
         model_gateway: ModelGateway,
         session_id: str,
         hooks: HookRegistry | None = None,
+        chapter_status: Callable[[], list[dict]] | None = None,
         tool_projection_threshold_tokens: int | None = None,
         tool_projection_margin_tokens: int | None = None,
         **kwargs: Any,
@@ -135,6 +142,7 @@ class MainAgent(ReactAgent):
         self.max_output_tokens_ceiling = max(int(kwargs["max_output_tokens"]), 16384)
         self.truncation_budget_factor = 2
         self.max_truncation_retries = 1
+        self.chapter_status = chapter_status
         self.platform = platform
         if tool_projection_threshold_tokens is None:
             tool_projection_threshold_tokens = platform.tool_projection_threshold_tokens
@@ -191,6 +199,21 @@ class MainAgent(ReactAgent):
             When the ReAct runner starts a new attempt, its ``context_reprojector_factory`` supplies the current conversation and run-state mapping; the method returns a ``ProgressiveToolContext`` bound to the platform and those objects."""
         self.tool_context = ProgressiveToolContext(self.platform, conversation, state)
         return self.tool_context
+
+    def runner_state(self, iteration: int) -> dict[str, Any]:
+        """Observe on the request boundary, including after recovery.
+
+        Only the transient tail receives these fields. Never fall back to
+        a prior observation or leak a storage exception into model input.
+        """
+        state = super().runner_state(iteration)
+        if self.chapter_status is not None:
+            try:
+                state["chapter_commits"] = self.chapter_status()
+            except Exception:
+                state["chapter_commits"] = []
+                state["chapter_status_error"] = "unavailable"
+        return state
 
     def runner_sync_context(self, iteration: int) -> None:
         """Repair only legacy misplaced tool records, then synchronize projection records before rendering the next model request.

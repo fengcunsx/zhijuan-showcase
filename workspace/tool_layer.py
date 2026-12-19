@@ -1,6 +1,7 @@
 """Bounded Main-Agent Workspace capabilities without raw path access."""
 
 from dataclasses import asdict, is_dataclass
+from typing import Callable
 
 from agent.tools import (
     AgentProfile,
@@ -95,7 +96,8 @@ class WorkspaceToolLayer:
     Example:
         A chapter-writing composition creates ``WorkspaceToolLayer(manager, agent_id="main")`` and gives its registry/profile to the Agent. The model sees named workspace capabilities such as ``workspace_get_chapter_context`` rather than an unrestricted path API."""
 
-    def __init__(self, manager, *, agent_id="main"):
+    def __init__(self, manager, *, agent_id="main",
+                 finalized: Callable[[], tuple[tuple[int, int, str], ...]] | None = None):
         """Register Workspace capabilities and construct the layer's default AgentProfile.
 
         Args:
@@ -108,6 +110,7 @@ class WorkspaceToolLayer:
         Example:
             ``layer = WorkspaceToolLayer(manager, agent_id="main")`` registers bounded context reads and chapter-state writes; ``layer.profile.default_capabilities`` contains the IDs registered by the layer."""
         self.manager = manager
+        self.finalized = finalized
         self.capabilities = CapabilityRegistry()
         self._register_all()
         self.profile = AgentProfile(
@@ -150,6 +153,23 @@ class WorkspaceToolLayer:
             provider="workspace",
         ))
 
+    def read_chapter(self, chapter: int, volume: int | None = None) -> dict:
+        """Read prose only for an unambiguous FINALIZED journal in the bound novel.
+
+        Raises:
+            ValueError: No visible chapter, ambiguous volume or invalid identity.
+        """
+        chapter = _positive_int(chapter, "chapter")
+        if volume is not None:
+            volume = _positive_int(volume, "volume")
+        matches = [v for v, n, _ in self.finalized() if n == chapter and (volume is None or volume == v)] if self.finalized else []
+        if len(matches) != 1:
+            raise ValueError("没有唯一的已入库章节，请核对章号、卷号和入库状态。")
+        resolved = matches[0]
+        text = self.manager.chapters.read(chapter, resolved)
+        return {"chapter": chapter, "volume": resolved, "text": text,
+                "path": self.manager.vfs.chapter_path(chapter, resolved)}
+
     def _register_all(self):
         """Register the complete model-facing Workspace operation set.
 
@@ -166,6 +186,12 @@ class WorkspaceToolLayer:
             resolves the bounded chapter-context binding and
             ``layer.capabilities.get("workspace.summary.commit")`` resolves the
             summary writer; there is no raw-path capability."""
+        if self.finalized is not None:
+            number = {"type": "integer", "minimum": 1}
+            self._bind("workspace.chapter.read", "workspace_read_chapter",
+                       "按章号读取已完成入库的正文。多个卷有相同章号时请指定 volume。",
+                       {"type": "object", "required": ["chapter"], "additionalProperties": False,
+                        "properties": {"chapter": number, "volume": number}}, self.read_chapter)
         object_schema = {"type": "object"}
         string_array = {"type": "array", "items": {"type": "string"}}
 

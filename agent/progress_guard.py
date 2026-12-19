@@ -158,7 +158,7 @@ class ProgressStopEvidence:
         if self.rule == "repeated_call":
             return f"Repeated call to {self.tool_name} with identical arguments"
         if self.rule == "repeated_error":
-            return f"Repeated error code {self.error_code}"
+            return f"Repeated error code {self.error_code} from {self.tool_name}"
         return f"Repeated identical result from {self.tool_name}"
 
     def to_dict(self) -> dict[str, Any]:
@@ -203,6 +203,8 @@ class ProgressGuardState:
     last_error: str | None = None
     error_streak: int = 0
     weak_streak: int = 0
+    notice_key: str | None = None
+    delivered_keys: tuple[str, ...] = ()
     strong_notice: bool = False
     notice_delivered: bool = False
     fail_pending: bool = False
@@ -229,6 +231,9 @@ class ProgressGuardState:
             notice_delivered=self.notice_delivered, fail_pending=self.fail_pending,
             revision=self.revision,
         )
+        if self.notice_key:
+            payload["notice_key"] = self.notice_key
+            payload["delivered_keys"] = list(self.delivered_keys)
         if self.pending_request_ids:
             payload.update(pending_request_ids=list(self.pending_request_ids), pending_rounds=self.pending_rounds)
         if self.stop_evidence is not None:
@@ -257,6 +262,8 @@ class ProgressGuardState:
         return cls(history=[ProgressObservation(**item) for item in value.get("history", ())],
                    last_error=value.get("last_error"), error_streak=int(value.get("error_streak", 0)),
                    weak_streak=int(value.get("weak_streak", 0)),
+                   notice_key=value.get("notice_key"),
+                   delivered_keys=tuple(value.get("delivered_keys", ())),
                    strong_notice=bool(value.get("strong_notice", False)),
                    notice_delivered=bool(value.get("notice_delivered", False)),
                    fail_pending=bool(value.get("fail_pending", False)), revision=value.get("revision"),
@@ -443,20 +450,14 @@ def _strong_signal(
         result: ToolResult that produced the latest observation.
 
     Returns:
-        Evidence for the first match in call, error, result order, or ``None``.
+        Evidence only when the complete observation recurs in the bounded history.
     """
     current = state.history[-1]
     rule: StrongProgressRule
-    count = sum(item.tool == current.tool and item.arguments == current.arguments for item in state.history)
-    if count >= config.strong_threshold:
-        rule = "repeated_call"
-    elif state.error_streak >= config.strong_threshold:
-        rule, count = "repeated_error", state.error_streak
-    else:
-        count = sum(item.tool == current.tool and item.result == current.result for item in state.history)
-        if count < config.strong_threshold:
-            return None
-        rule = "repeated_result"
+    count = sum(item == current for item in state.history)
+    if count < config.strong_threshold:
+        return None
+    rule = "repeated_error" if current.error else "repeated_call"
     domain_status = result.data.get("status") if isinstance(result.data, Mapping) else None
     return ProgressStopEvidence(
         rule=rule, tool_name=current.tool, match_count=count, tool_status=result.status,
@@ -674,7 +675,11 @@ class ProgressGuard:
         if signal is None:
             self._weak_notice(ctx)
             return
-        state.fail_pending = state.strong_notice and state.notice_delivered
+        key = _digest(item.to_dict())
+        if key != state.notice_key:
+            state.notice_delivered = False
+            state.notice_key = key
+        state.fail_pending = state.fail_pending or key in state.delivered_keys or (state.strong_notice and state.notice_delivered)
         if state.fail_pending and state.stop_evidence is None:
             state.stop_evidence = signal
         state.strong_notice = True
@@ -712,6 +717,8 @@ class ProgressGuard:
             return Directive.fail(AgentError(code="no_progress", message="Repeated strong progress signal without progress", retryable=False))
         if state.strong_notice:
             state.notice_delivered = True
+            if state.notice_key and state.notice_key not in state.delivered_keys:
+                state.delivered_keys = (*state.delivered_keys, state.notice_key)[-self.config.window_size:]
         return None
 
     def _pending_decisions(self, ctx, pending):
@@ -726,8 +733,13 @@ class ProgressGuard:
         state.pending_request_ids, state.pending_rounds = ids, rounds
         chapter_only = all(chapter_review_context(item) is not None for item in pending)
         threshold = CHAPTER_REVIEW_DECISION_ROUNDS if chapter_only else self.config.strong_threshold
-        if rounds <= threshold:
+        if rounds <= threshold and not state.fail_pending:
             return None
+        state.fail_pending = state.strong_notice = state.notice_delivered = False
+        state.stop_evidence = state.notice_key = None
+        state.delivered_keys = ()
+        state.history.clear()
+        # Preserve the triggering round in the checkpoint. Resume resets this counter.
         suspension_id = f'{PENDING_DECISIONS_PREFIX}{ctx.run_state.run_id}:{ctx.run_state.checkpoint_version + 1}'
         label = '审阅请求' if chapter_only else '决策请求'
         guidance = ('MainAgent 没有处理' + label + '（' + ', '.join(ids) + '），已暂停。请用户补充每个请求的决定；在宿主恢复入口对 Run '

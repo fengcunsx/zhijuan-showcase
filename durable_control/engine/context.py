@@ -58,6 +58,7 @@ class ScanStream(str):
 P1_LOCAL_GROUPS = ScanStream("p1.local_host_groups")
 P2_STARTUPS = ScanStream("p2.expiring_startups")
 P2_LEASES = ScanStream("p2.expiring_leases")
+P2_OWNERS = ScanStream("p2.failed_owners")
 P2_MEMBERS = ScanStream("p2.cancellation_members_to_progress")
 P2_SEALED = ScanStream("p2.sealed_awaiting_stop")
 P3_GROUPS = ScanStream("p3.groups_to_stop_or_observe")
@@ -71,6 +72,7 @@ ALL_STREAMS: tuple[ScanStream, ...] = (
     P1_LOCAL_GROUPS,
     P2_STARTUPS,
     P2_LEASES,
+    P2_OWNERS,
     P2_MEMBERS,
     P2_SEALED,
     P3_GROUPS,
@@ -84,7 +86,7 @@ ALL_STREAMS: tuple[ScanStream, ...] = (
 #: Which phase owns which streams, for budget accounting.
 STREAMS_OF_PHASE: dict[Phase, tuple[ScanStream, ...]] = {
     Phase.P1_REFRESH: (P1_LOCAL_GROUPS,),
-    Phase.P2_INTENT: (P2_STARTUPS, P2_LEASES, P2_MEMBERS, P2_SEALED),
+    Phase.P2_INTENT: (P2_STARTUPS, P2_LEASES, P2_OWNERS, P2_MEMBERS, P2_SEALED),
     Phase.P3_PHYSICAL: (P3_GROUPS,),
     Phase.P4_SETTLE: (P4_RESIDUE, P4_WAITS, P4_RETRIES, P4_TERMINAL),
     Phase.P5_ADMIT: (P5_CLAIMS,),

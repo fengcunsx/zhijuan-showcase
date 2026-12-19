@@ -126,7 +126,7 @@ class ChapterSubmissionReview:
         if self.brief.review_authority.value == 'user':
             return (read + f'读完后二选一：打回给 executor（agent.reply(request_id="{request_id}", decision="revise", message=理由)，本轮最多 {CHAPTER_REVIEW_RETURN_LIMIT} 次），'
                     f'或请用户审阅（task.request_approval(task_id="{task_id}")）。'
-                    '用户决定后用 agent.reply 转述；没有同一候选的用户批准记录，不能 approve。')
+                    '批准后宿主自动交付决定，无需调用 agent.reply；拒绝后用 revise 转述。')
         return read + '请审阅后用 agent.reply 回答。'
 
     def _command(self, operation, **values):
@@ -141,16 +141,15 @@ class ChapterSubmissionReview:
             self_assessment=dict(result.get('self_assessment', {})), remaining_risks=tuple(result.get('remaining_risks', ())))
 
     def _record(self, candidate, task, run_id, call_id, history):
+        if task.current_run_id != run_id:
+            raise ExecutionPolicyError("stale_task_execution", "Executor has been replaced")
         if task.candidate_digest == candidate.digest:
             return
-        if task.status.value != 'running' and not history['may_resubmit']:
-            raise ExecutionPolicyError('review_resubmit_forbidden', '原候选尚未获 revise 决定；请等待审阅，不要重复交稿。')
-        if task.status.value == 'ready':
-            self._append(EventType.TASK_CLAIMED, {'assignee': run_id}, run_id, call_id + ':claim')
-            self._append(EventType.TASK_STARTED, {}, run_id, call_id + ':start')
+        if task.has_candidate and not history["may_resubmit"]:
+            raise ExecutionPolicyError("review_resubmit_forbidden", "原候选尚未获修改决定，请等待审阅。")
         self._append(EventType.TASK_CANDIDATE_SUBMITTED, {'candidate': candidate.to_dict(),
             'candidate_digest': candidate.digest, 'output_artifact_ids': list(candidate.artifact_ids),
-            'review_resubmission': task.status.value == 'verifying'}, run_id, call_id)
+            'review_resubmission': task.has_candidate}, run_id, call_id)
 
     def _append(self, kind, payload, run_id, call_id):
         state = self.store.load_state(self.brief.session_id)

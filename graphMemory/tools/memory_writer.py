@@ -418,6 +418,7 @@ class MemoryWriter:
         anchor_position: str = "",
         placement: StoryPlacement | None = None,
         reading: InferredReading | None = None,
+        atypical_reason: str | None = None,
     ) -> dict:
         """Create a relationship between two novel-scoped entities in one world line.
 
@@ -442,7 +443,7 @@ class MemoryWriter:
         Example:
             result = writer.add_fact("uid-linye-01", "uid-fangyuan-02", "KNOWS", description="林越在青石巷认出方源。", valid_from="ch.00012", story_from=12000000, revealed_at="ch.00012", novel_id="tcjbf", world_id="W0")"""
         return _add_fact(
-            self._session,
+            self._session, atypical_reason=atypical_reason,
             source_uid=source_uid,
             target_uid=target_uid,
             relation=relation,

@@ -59,6 +59,10 @@ class SessionTaskBriefProvider:
 
         Example:
             For a read-mode Task that reviews ``chapters/ch.00012.md``, ``provider("task-review-ch12")`` projects that Task's declared read resource and acceptance specification into a TaskBrief for its SubAgent."""
+        return self.for_dispatch(task_id, None)
+
+    def for_dispatch(self, task_id: str, attempt: int | None) -> TaskBrief:
+        """Project the post-commit attempt for a planned dispatch without writing first."""
         task = self.store.load_state(self.session_id).tasks[task_id]
         mode = TaskMode(task.mode)
         if mode == TaskMode.SERVICE:
@@ -91,7 +95,7 @@ class SessionTaskBriefProvider:
             return brief
         revision = revision_input(self.store, self.session_id, task_id, task.revision_count)
         if revision:
-            revision = {**revision, "execution_attempt": task.attempt_count}
+            revision = {**revision, "execution_attempt": attempt if attempt is not None else task.attempt_count}
         brief = apply_draft_brief(brief, origin, revision)
         return brief
 
@@ -111,6 +115,7 @@ class ScopedMainAgentFactory:
         platform_factory: Callable[[str, str], BuiltinToolPlatform],
         model_gateway_factory: Callable[[str], Any],
         summarizer_factory: Callable[[Any], Any] | None = None,
+        chapter_status: Callable[[], list[dict]] | None = None,
     ) -> None:
         """Configure the session/turn platform factory, session model gateway factory, optional summarizer factory, and shared event store.
 
@@ -129,6 +134,7 @@ class ScopedMainAgentFactory:
         self.platform_factory = platform_factory
         self.model_gateway_factory = model_gateway_factory
         self.summarizer_factory = summarizer_factory
+        self.chapter_status = chapter_status
 
     def __call__(self, session_id: str, turn_id: str) -> MainAgent:
         """Build a MainAgent attempt and install its trace, approval-suspension, and context-compaction hooks.
@@ -157,6 +163,7 @@ class ScopedMainAgentFactory:
             session_id=session_id,
             hooks=hooks,
             summarizer=summarizer,
+            chapter_status=self.chapter_status,
         )
         agent.journal_anchor_turn_id = turn_id
         agent.hooks.on(

@@ -94,7 +94,7 @@ RELATION_REGISTRY: dict[str, RelationMeta] = {
         reversible=False,
     ),
     "LOCATED_IN": RelationMeta(
-        source_types=["地点", "势力"],
+        source_types=["地点", "势力", "物品"],
         target_types=["地点"],
         triggers_label=False,
         reversible=False,

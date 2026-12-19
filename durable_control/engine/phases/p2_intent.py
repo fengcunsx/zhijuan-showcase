@@ -35,7 +35,7 @@ from durable_control.engine.accounting import (
 )
 from durable_control.engine.context import (
     P2_LEASES,
-    P2_MEMBERS,
+    P2_MEMBERS, P2_OWNERS,
     P2_SEALED,
     P2_STARTUPS,
     CycleContext,
@@ -44,14 +44,15 @@ from durable_control.engine.context import (
 from durable_control.engine.decisions import stop_strength, system_seal_plan
 from durable_control.engine.report import Phase
 from durable_control.model.enums import (
-    AttemptStage,
+    AttemptStage, CancellationMode,
     DesiredStop,
     GroupStage,
     OutcomeKind,
     SealReason,
     StopReason,
 )
-from durable_control.model.evidence import canonical_json
+from durable_control.model.evidence import canonical_json, digest_of
+from durable_control.persistence.commands.request_cancel import CancelRequest, request_cancel_participant
 from durable_control.persistence import cancellation_mechanics, internals
 from durable_control.persistence.commands.remote_stop_probing import seed_probe_due_participant
 from durable_control.persistence.commands import (
@@ -159,6 +160,7 @@ def fix_intents(
         force_stop=False,
     )
     _sealed_cleanup(database, context, recorder, outcome)
+    _failed_owners(database, context, recorder)
     _cancellation_members(database, context, recorder, outcome)
     if recorder.may_act():
         seeded = internals.commit(
@@ -735,3 +737,37 @@ def _tighten_member(
         faults=context.faults,
     )
     return _MemberStep(completable=False, tightened_groups=tuple(tightened))
+
+
+def _failed_owners(database: ControlDatabase, context: CycleContext, recorder: PhaseRecorder) -> None:
+    """Start child cancellation only after a definitive failure. P4 owns terminal release."""
+    scan = context.scan(P2_OWNERS, Phase.P2_INTENT)
+
+    def read(window):
+        return _read(database, lambda conn: engine_phases.failed_owner_children(conn, window=window))
+
+    def act(edge: engine_phases.FailedOwnerChild) -> None:
+        try:
+            internals.commit(database, lambda conn: _cancel_failed_child(conn, edge, context))
+        except CANDIDATE_FAILURES as error:
+            recorder.fail_candidate(edge.run_id, error)
+
+    page = read(scan.window)
+    run_two_lanes(recorder=recorder, scan=scan, direct=(), candidates=page.candidates,
+                  direct_first=False, direct_is_eligible=lambda _: False, scan_is_eligible=lambda _: True,
+                  act_direct=lambda _: None, act_scan=act)
+    close_scan(scan, page, recorder, probe=lambda window: next_generation_holds(read(window), lambda _: True))
+
+
+def _cancel_failed_child(connection: sqlite3.Connection, edge: engine_phases.FailedOwnerChild,
+                         context: CycleContext) -> None:
+    """Freeze a still-live subtree once. Parent failure and existing child verdicts are immutable."""
+    if not engine_phases.still_owned_after_failure(connection, edge):
+        return
+    cause = canonical_json({"reason": "owner_failed", "owner": edge.owner_id, "child": edge.run_id})
+    key = digest_of(cause)
+    request_cancel_participant(connection, CancelRequest(
+        request_id=f"owner-failed-request:{key}", cancellation_id=f"owner-failed:{key}",
+        requested_by="system", target_run_id=edge.run_id, requested_mode=CancellationMode.GRACEFUL,
+        cause_json=cause, requested_deadline_at_us=edge.failed_at + 2_000_000),
+        now_us=context.cycle_now_us, faults=context.faults)

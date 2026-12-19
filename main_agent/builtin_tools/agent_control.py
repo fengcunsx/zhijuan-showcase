@@ -12,7 +12,8 @@ from typing import Callable, Protocol
 from agent.execution import ExecutionPolicyError
 from main_agent.acceptance import CandidateEnvelope
 from main_agent.builtin_tools.control import ControlContext
-from main_agent.events import EventType
+from main_agent.events import EventType, SessionEventDraft
+from main_agent.persistence.task_dispatch import TaskDispatch
 from main_agent.models import TaskStatus
 from main_agent.session_store import SessionStore
 
@@ -349,7 +350,7 @@ class SubAgentControlBackend:
                for event in self.store.events(self.context.session_id, task_id=task_id)):
             raise ExecutionPolicyError("chapter_spawn_forbidden", "章节 executor 仅在子 Run 内按创建时声明重做；请用 agent.wait/result 查询运行或 task.get 查看失败原因，不要手动 agent.spawn 或重新确认简报清零。")
 
-    async def agent_spawn(self, task_id: str, definition_id: str) -> dict:
+    async def agent_spawn(self, task_id: str, definition_id: str, *, _call_id: str = "") -> dict:
         """Validate Task readiness/dependencies, persist the attempt start, and spawn its durable child Run.
 
         Args:
@@ -360,36 +361,29 @@ class SubAgentControlBackend:
             Size-bounded public child Run envelope; its agent_run_id is also appended as AgentRunStarted and correlated with the current turn/task.
 
         Raises:
-            ExecutionPolicyError: Task is absent/not ready, another task is active, dependencies are incomplete, or result exceeds size policy. A spawn exception first appends Task failure then propagates.
+            ExecutionPolicyError: Task is absent/not ready, another task is active, dependencies are incomplete, or result exceeds size policy. A durable creation failure rolls back the binding and attempt.
 
         Example:
-            Starting ready Task ``task-outline-50`` with definition ``outline-check`` claims/starts the Task, creates one durable child Run, and returns its agent_run_id for later polling."""
+            Starting ready Task ``task-outline-50`` with definition ``outline-check`` binds the Task and creates one durable child Run, returning its agent_run_id for later polling."""
         state = self.store.load_state(self.context.session_id)
         task = state.tasks.get(task_id)
         if task is None:
             raise ExecutionPolicyError(
                 "task_not_found", "task does not exist in this session"
             )
-        active = [
-            item.task_id
-            for item in state.tasks.values()
-            if item.task_id != task_id
-            and item.status in {
-                TaskStatus.CLAIMED,
-                TaskStatus.RUNNING,
-                TaskStatus.VERIFYING,
-            }
-        ]
-        if active:
+        plan = TaskDispatch(self.store, self.context.session_id, self.context.turn_id,
+            self.context.agent_run_id, task_id, definition_id, state.session.event_revision,
+            task.attempt_count + 1, _call_id)
+        replayed = plan.replay()
+        if replayed:
+            return {"agent_run_id": replayed, "status": "created", "task_id": task_id}
+        if plan.number > int(task.acceptance_spec.get("max_attempts", 3)):
+            raise ExecutionPolicyError("attempt_exhausted", "Task attempt budget exhausted")
+        if any(other.task_id != task_id and other.status == TaskStatus.OPEN
+               and (other.current_run_id or other.has_candidate) for other in state.tasks.values()):
             raise ExecutionPolicyError("sequential_task_busy", "another Task is active")
-        if task.status == TaskStatus.PENDING:
-            self._append_task(EventType.TASK_READY, task_id)
-            task = self.store.load_state(self.context.session_id).tasks[task_id]
-        if task.status != TaskStatus.READY:
-            raise ExecutionPolicyError(
-                "task_not_ready", f"cannot spawn Task from {task.status.value}"
-            )
-        state = self.store.load_state(self.context.session_id)
+        if not task.unassigned:
+            raise ExecutionPolicyError("task_not_ready", "Task has an executor, candidate or business hold")
         incomplete = [
             dependency
             for dependency in task.dependencies
@@ -400,40 +394,15 @@ class SubAgentControlBackend:
             raise ExecutionPolicyError(
                 "task_dependencies_incomplete", "Task dependencies are not accepted"
             )
-        self._append_task(
-            EventType.TASK_CLAIMED, task_id, payload={"assignee": definition_id}
-        )
-        self._append_task(EventType.TASK_STARTED, task_id)
-        self._append_task(EventType.TASK_ATTEMPT_STARTED, task_id)
-        try:
-            result = await self.supervisor.spawn(
-                task_id=task_id,
-                definition_id=definition_id,
-                parent_agent_run_id=self.context.agent_run_id,
-            )
-        except Exception as exc:
-            self._append_task(
-                EventType.TASK_FAILED,
-                task_id,
-                payload={
-                    "reason": "subagent_spawn_failed",
-                    "error": {"message": str(exc)},
-                },
-            )
-            raise
-        self.store.append(
-            self.context.session_id,
-            EventType.AGENT_RUN_STARTED,
-            {
-                "agent_run_id": result["agent_run_id"],
-                "agent_id": definition_id,
-                "task_id": task_id,
-            },
-            actor="turn-coordinator",
-            turn_id=self.context.turn_id,
-            task_id=task_id,
-            agent_run_id=result["agent_run_id"],
-        )
+        dispatch = getattr(self.supervisor, "dispatch", None)
+        if dispatch is not None:
+            return self._bounded(await dispatch(plan))
+
+        # Standalone control ports with no durable child store.
+        result = await self.supervisor.spawn(task_id=task_id, definition_id=definition_id,
+                                             parent_agent_run_id=self.context.agent_run_id)
+        self.store.append_many(plan.session_id, plan.events(result["agent_run_id"]),
+                               expected_revision=plan.revision)
         return self._bounded(result)
 
     async def agent_send(self, agent_run_id: str, message: str) -> dict:
@@ -539,7 +508,7 @@ class SubAgentControlBackend:
         self._record_candidate(agent_run_id, result)
         task_id = str(result["task_id"])
         task = self.store.load_state(self.context.session_id).tasks[task_id]
-        if task.status != TaskStatus.VERIFYING:
+        if not task.has_candidate:
             return
         control = SessionControlBackend(self.store, self.context)
         verified = control.task_verify(task_id)
@@ -587,11 +556,13 @@ class SubAgentControlBackend:
 
     def _obsolete_chapter_result(self, run_id, task_id):
         """An old closed executor is evidence about that Run, never its replacement."""
-        if not self._is_chapter(task_id):
-            return False
-        runs = [run for run in self.store.load_state(self.context.session_id).agent_runs.values()
-                if run.task_id == task_id and run.agent_id == 'executor']
-        return bool(runs and runs[-1].agent_run_id != run_id)
+        state = self.store.load_state(self.context.session_id)
+        task = state.tasks[task_id]
+        if task.has_candidate and not task.current_run_id:
+            submissions = self.store.events(self.context.session_id, task_id=task_id)
+            last = next((e for e in reversed(submissions) if e.event_type == EventType.TASK_CANDIDATE_SUBMITTED), None)
+            return not last or last.agent_run_id != run_id or last.payload.get("candidate_digest") != task.candidate_digest
+        return task.current_run_id != run_id
 
     def _is_chapter(self, task_id: str) -> bool:
         """Trust host Task origin, never model goal text or ID prefixes."""
@@ -612,7 +583,7 @@ class SubAgentControlBackend:
             A completed outline-review candidate stores its findings, claimed checks, risks, and digest on the Task; the reducer marks it submitted, not accepted."""
         task_id = str(result["task_id"])
         task = self.store.load_state(self.context.session_id).tasks[task_id]
-        if task.status != TaskStatus.RUNNING:
+        if task.status != TaskStatus.OPEN or task.current_run_id != agent_run_id:
             return
         structured = dict(result.get("result") or {})
         envelope = CandidateEnvelope(
@@ -625,26 +596,24 @@ class SubAgentControlBackend:
             self_assessment=dict(structured.get("self_assessment", {})),
             remaining_risks=tuple(structured.get("remaining_risks", ())),
         )
-        self.store.append(
-            self.context.session_id,
-            EventType.AGENT_RUN_FINISHED,
-            {"agent_run_id": agent_run_id, "status": "candidate_ready"},
-            actor="turn-coordinator",
-            turn_id=self.context.turn_id,
-            task_id=task_id,
-            agent_run_id=agent_run_id,
-        )
-        self._append_task(
-            EventType.TASK_CANDIDATE_SUBMITTED,
-            task_id,
-            payload={
-                "candidate": envelope.to_dict(),
-                "candidate_digest": envelope.digest,
-                "output_artifact_ids": list(envelope.artifact_ids),
-            },
-            agent_run_id=agent_run_id,
-        )
+        self._settle_execution(task_id, agent_run_id, "candidate_ready", EventType.TASK_CANDIDATE_SUBMITTED,
+            {"candidate": envelope.to_dict(), "release_execution": True, "candidate_digest": envelope.digest,
+             "output_artifact_ids": list(envelope.artifact_ids)})
         result["candidate_digest"] = envelope.digest
+
+    def _settle_execution(self, task_id, run_id, status, kind, payload, error=None):
+        """Finish the reference and consume precisely its binding in one revision-checked batch."""
+        state = self.store.load_state(self.context.session_id)
+        if state.tasks[task_id].current_run_id != run_id:
+            return
+        fields = dict(turn_id=self.context.turn_id, task_id=task_id, agent_run_id=run_id, actor="turn-coordinator")
+        finished = {"agent_run_id": run_id, "status": status}
+        if error:
+            finished["error"] = error
+        events = [SessionEventDraft(kind, payload, **fields)]
+        if state.agent_runs[run_id].status == "running":
+            events.insert(0, SessionEventDraft(EventType.AGENT_RUN_FINISHED, finished, **fields))
+        self.store.append_many(self.context.session_id, tuple(events), expected_revision=state.session.event_revision)
 
     def _record_failure(self, agent_run_id: str, result: dict) -> None:
         """Persist a child failure and request retry or escalate its Task based on retryability and attempt limit.
@@ -664,41 +633,22 @@ class SubAgentControlBackend:
             A retryable chapter review failure below ``max_attempts`` records a retry request; a nonretryable provider rejection escalates the Task with its message."""
         task_id = str(result["task_id"])
         task = self.store.load_state(self.context.session_id).tasks[task_id]
-        if task.status != TaskStatus.RUNNING:
+        if task.status != TaskStatus.OPEN or task.current_run_id != agent_run_id:
             return
         error = dict(result.get("error") or {})
-        self.store.append(
-            self.context.session_id,
-            EventType.AGENT_RUN_FINISHED,
-            {"agent_run_id": agent_run_id, "status": result["status"], "error": error},
-            actor="turn-coordinator",
-            turn_id=self.context.turn_id,
-            task_id=task_id,
-            agent_run_id=agent_run_id,
-        )
         maximum = int(task.acceptance_spec.get("max_attempts", 3))
-        if not self._is_chapter(task_id) and error.get("retryable") and task.attempt_count < maximum:
-            self._append_task(
-                EventType.TASK_RETRY_REQUESTED,
-                task_id,
-                payload={"error": error},
-                agent_run_id=agent_run_id,
-            )
+        chapter = self._is_chapter(task_id)
+        if not chapter and error.get("retryable") and task.attempt_count < maximum:
+            kind, payload = EventType.TASK_RETRY_REQUESTED, {"error": error}
         else:
-            self._append_task(
-                EventType.TASK_ESCALATED,
-                task_id,
-                payload={
-                    "classification": (
-                        "attempt_exhausted"
-                        if error.get("retryable")
-                        else "execution_failed"
-                    ),
-                    "reason": ("子 Run 已失败，未产生可审阅的完整稿件。请用 task.get 查看原因并由用户决定下一步；不要重建任务清零。"
-                               + str(error.get("message", result["status"]))) if self._is_chapter(task_id) else error.get("message", result["status"]),
-                },
-                agent_run_id=agent_run_id,
-            )
+            message = str(error.get("message", result["status"]))
+            if chapter:
+                message = "子 Run 已失败，未产生可审阅的完整稿件。请用 task.get 查看原因并由用户决定下一步；不要重建任务清零。" + message
+            kind, payload = EventType.TASK_ESCALATED, {
+                "classification": "attempt_exhausted" if error.get("retryable") else "execution_failed",
+                "reason": message,
+            }
+        self._settle_execution(task_id, agent_run_id, result["status"], kind, payload, error)
 
     def _record_paused_approval(self, agent_run_id: str, result: dict) -> None:
         """Persist a checkpoint-bound Tool permission as a Session approval and pause its Task.
@@ -747,7 +697,7 @@ class SubAgentControlBackend:
                     "owner_skill_digest": identity.get("owner_skill_digest"),
                     "subject_digest": identity.get("subject_digest"),
                 },
-                "risk_summary": str(dict(identity.get("assessment") or {}).get("summary") or "Scoped SubAgent Tool call requires exact permission"),
+                "risk_summary": "Scoped SubAgent Tool call requires exact permission",
                 "parameter_preview": self.approval_preview(
                     str(identity["capability_id"]), str(identity["arguments_json"])
                 ) if self.approval_preview else "",
@@ -760,12 +710,6 @@ class SubAgentControlBackend:
             task_id=task_id,
             agent_run_id=agent_run_id,
             tool_call_id=identity.get("tool_call_id"),
-        )
-        self._append_task(
-            EventType.TASK_PAUSED,
-            task_id,
-            payload={"reason": "permission"},
-            agent_run_id=agent_run_id,
         )
 
     def _record_subagent_effect_question(self, run_id: str, task_id: str, identity: dict) -> None:

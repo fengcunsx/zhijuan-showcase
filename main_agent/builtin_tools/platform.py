@@ -1002,7 +1002,9 @@ class BuiltinToolPlatform:
                 capability_id=str(parsed.get("capability_id", "")),
                 reason=code,
             )
-            if code == "stale_tool_view":
+            if code == "capability_not_loaded":
+                message = "Capability not loaded. Use tool.search to discover the contract before tool.invoke."
+            elif code == "stale_tool_view":
                 message = _argument_feedback(
                     f"The view version is stale; the current version is "
                     f"{self.model_view_id}. Run tool.search again to load the "
@@ -1073,7 +1075,7 @@ class BuiltinToolPlatform:
 
         binding = self.current_view.binding(name)
         if binding is None:
-            return ToolResult(status="failed", error_code="unknown_tool", message="unknown tool")
+            return ToolResult(status="failed", error_code="unknown_tool", message="Unknown tool. Use tool.search to discover an available capability.")
         if binding.capability_id not in CORE_NATIVE_CAPABILITIES:
             return ToolResult(
                 status="failed",
@@ -1206,7 +1208,8 @@ class BuiltinToolPlatform:
             effect_kind=kind,
             effect_verifier=verifier,
             recovery_resource=self.process if capability_id in {"shell.execute", "process.monitor", "process.wait", "process.stop"} else None,
-            handler_arguments=(task_call_arguments if capability_id == 'task.create'
+            handler_arguments=((lambda args, ctx: {**args, "_call_id": ctx.tool_call_id}) if capability_id == "agent.spawn"
+                               else task_call_arguments if capability_id == 'task.create'
                                else mutation_receipt_arguments
                                if capability_id in {'task.update', 'task.cancel'} else None),
         )
@@ -1624,7 +1627,7 @@ class BuiltinToolPlatform:
             self._bind("task.create", _definition("task.create", "Create one durable sequential Task owned by the current Session.", _object({"goal": STRING, "mode": {"type": "string", "enum": ["read", "plan", "execute", "service"]}, "task_id": STRING, "parent_task_id": STRING, "dependencies": STRING_ARRAY, "required_capabilities": STRING_ARRAY, "read_set": {"type": "array", "items": {"type": "object"}}, "write_set": {"type": "array", "items": {"type": "object"}}, "input_revision": STRING, "idempotency_key": STRING, "acceptance_spec": {"type": "object"}}, ("goal",))), session_handler("task_create"), metadata_policy),
             self._bind("task.get", _definition("task.get", "Read one current-Session Task.", _object({"task_id": STRING}, ("task_id",))), session_handler("task_get"), read_policy),
             self._bind("task.list", _definition("task.list", "List current-Session Tasks.", _object({"include_terminal": BOOLEAN, "limit": INTEGER})), session_handler("task_list"), read_policy),
-            self._bind("task.update", _definition("task.update", "Apply an allowed deterministic transition to a current-Session Task.", _object({"task_id": STRING, "action": {"type": "string", "enum": ["ready", "pause", "resume", "fail"]}, "reason": STRING}, ("task_id", "action"))), session_handler("task_update"), metadata_policy),
+            self._bind("task.update", _definition("task.update", "Apply an allowed deterministic transition to a current-Session Task.", _object({"task_id": STRING, "action": {"type": "string", "enum": ["pause", "resume", "fail"]}, "reason": STRING}, ("task_id", "action"))), session_handler("task_update"), metadata_policy),
             self._bind("task.cancel", _definition("task.cancel", "Cancel a nonterminal current-Session Task.", _object({"task_id": STRING, "reason": STRING}, ("task_id",))), session_handler("task_cancel"), metadata_policy),
             self._bind("task.verify", _definition("task.verify", "Run deterministic checks for the current digest-bound Task candidate.", _object({"task_id": STRING}, ("task_id",))), session_handler("task_verify"), read_policy),
             self._bind("task.request_approval", _definition("task.request_approval", "Request human approval for the exact current candidate digest when its acceptance specification requires it.", _object({"task_id": STRING}, ("task_id",))), self._request_candidate_review, metadata_policy),

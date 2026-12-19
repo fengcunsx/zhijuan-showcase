@@ -11,7 +11,7 @@ from main_agent.acceptance import AcceptanceSpec, CandidateEnvelope
 
 
 WORKSPACE_READS = frozenset({
-    "workspace.context.read", "workspace.settings.read", "workspace.outline.read",
+    "workspace.chapter.read", "workspace.context.read", "workspace.settings.read", "workspace.outline.read",
     "workspace.summary.read", "workspace.storyline.read", "workspace.foreshadowing.read",
     "workspace.next_plan.read",
 })
@@ -19,7 +19,7 @@ GRAPH_READS = frozenset({
     "memory.graph.worlds.list", "memory.graph.search", "memory.graph.recall", "memory.graph.window",
     "memory.graph.explore", "memory.graph.edge.get",
     "memory.graph.property.list", "memory.graph.property.history",
-    "memory.graph.trace", "memory.graph.originals.read",
+    "memory.graph.trace",
 })
 # Selected from the registered production catalog at composition; never from model input.
 FILE_READS = frozenset({"fs.read", "fs.list", "fs.glob", "fs.metadata"})
@@ -67,6 +67,19 @@ class ChapterBrief:
     draft_references: tuple[DraftReference, ...] = ()
     primary_world_id: str = "W0"
     active_world_ids: tuple[str, ...] = ("W0",)
+    at_least_chars: int | None = None
+    at_most_chars: int | None = None
+
+    def bounds(self, minimum: int, maximum: int) -> tuple[int, int]:
+        """Intersect explicit author limits with the novel policy before asking for approval."""
+        low = max(minimum, self.at_least_chars or minimum)
+        high = min(maximum, self.at_most_chars or maximum)
+        if not low <= self.target_chars <= high:
+            raise ExecutionPolicyError("chapter_length_conflict",
+                f"小说允许 {minimum}–{maximum} 字，作者目标 {self.target_chars} 字，"
+                f"明确下限 {self.at_least_chars or '未指定'}，上限 {self.at_most_chars or '未指定'}。"
+                "请作者决定调整目标或小说设置，不能自行更改后重试。")
+        return low, high
 
     @classmethod
     def parse(cls, chapter: int, instructions: Mapping[str, Any], default_chars: int) -> ChapterBrief:
@@ -88,7 +101,7 @@ class ChapterBrief:
         if type(chapter) is not int or not 1 <= chapter <= 99999:
             raise ExecutionPolicyError("invalid_chapter_brief", "chapter must be an integer from 1 to 99999")
         if not isinstance(instructions, Mapping) or set(instructions) - allowed:
-            raise ExecutionPolicyError("invalid_chapter_brief", "instructions accepts only beats, point_of_view, tone, avoid, target_chars, consult_chapters, consult_settings, consult_characters and world scope; acceptance and capabilities are host-owned")
+            raise ExecutionPolicyError("invalid_chapter_brief", "instructions accepts only beats, point_of_view, tone, avoid, target_chars, at_least_chars, at_most_chars, consult_chapters, consult_settings, consult_characters and world scope; acceptance and capabilities are host-owned")
         def text(key: str) -> str:
             value = instructions.get(key)
             if not isinstance(value, str) or not value.strip() or len(value) > 240:
@@ -101,7 +114,11 @@ class ChapterBrief:
                     or any(not isinstance(v, str) or not v.strip() or len(v) > 240 for v in value)):
                 raise ExecutionPolicyError("invalid_chapter_brief", f"{key} must contain {'1 to 8' if required else '0 to 8'} nonblank strings, each at most 240 characters")
             return tuple(value)
-        target = instructions.get("target_chars", default_chars)
+        lower, upper = (instructions.get(key) for key in ("at_least_chars", "at_most_chars"))
+        for limit in (lower, upper):
+            if limit is not None and (type(limit) is not int or not 200 <= limit <= 20000):
+                raise ExecutionPolicyError("invalid_chapter_brief", "明确字数边界必须为 200–20000 的整数。")
+        target = instructions.get("target_chars", max(lower or 200, min(default_chars, upper or 20000)))
         if type(target) is not int or not 200 <= target <= 20000:
             raise ExecutionPolicyError("invalid_chapter_brief", "target_chars must be an integer from 200 to 20000 (non-whitespace characters)")
         chapters = instructions.get("consult_chapters", list(range(max(1, chapter - 3), chapter)))
@@ -113,18 +130,19 @@ class ChapterBrief:
                    items("avoid"), target, tuple(chapters), items("consult_settings"), items("consult_characters"),
                    items("user_requirements"), items("suggestions"),
                    _source_items(instructions.get("premises", []), ChapterPremise),
-                   _source_items(instructions.get("draft_references", []), DraftReference), primary, worlds)
+                   _source_items(instructions.get("draft_references", []), DraftReference), primary, worlds, lower, upper)
 
     def to_dict(self) -> dict[str, Any]:
         """Return intent only; no acceptance policy is model writable."""
-        result = asdict(self)
+        result = {k: v for k, v in asdict(self).items() if v is not None}
         if self.active_world_ids == ("W0",):
             result.pop("primary_world_id")
             result.pop("active_world_ids")
         return result
 
-    def render(self, max_chars: int = 6000) -> str:
+    def render(self, max_chars: int = 6000, min_chars: int = 1000) -> str:
         """Render every confirmed field, including explicit length-check bounds."""
+        min_chars, max_chars = self.bounds(min_chars, max_chars)
         return (f"章节写作简报：第 {self.chapter} 章\n"
                 f"用户明确要求（宿主核对原话）：{'；'.join(self.user_requirements) or '（无独立原话归因，请核对附件）'}\n"
                 f"MainAgent 补充建议/执行安排：{'；'.join((*self.beats, *self.suggestions))}\n"
@@ -132,7 +150,7 @@ class ChapterBrief:
                 + "查图时注意认知状态，claimed 是角色说法，inferred 是推断。有疑问时按章节读正文核对。\n"
                 + "未提交草稿：" + ("；".join(f"{item.path}（未提交草稿，仅作参考；用户原话：{item.user_quote}）" for item in self.draft_references) or "不参考，不能作为已发生的剧情") + "\n"
                 + f"AI 整理的执行参数（请确认）\n视角：{self.point_of_view}\n语气：{self.tone}\n"
-                f"不要写：{'；'.join(self.avoid) or '（无）'}\n目标字数：{self.target_chars}（仅提示；硬检查 1000–{max_chars} 非空白字符，含标点）\n"
+                f"不要写：{'；'.join(self.avoid) or '（无）'}\n目标字数：{self.target_chars}（参考目标，硬检查 {min_chars}–{max_chars} 非空白字符，含标点）\n"
                 f"图记忆世界：主世界 {self.primary_world_id}，可写世界 {list(self.active_world_ids)}\n"
                 f"查阅章节：{list(self.consult_chapters)}\n查阅设定：{list(self.consult_settings)}\n"
                 f"查阅人物：{list(self.consult_characters)}（人物设定使用 workspace.settings.read，"
@@ -188,12 +206,13 @@ def _source_items(values, kind):
     return tuple(result)
 
 
-def draft_spec(brief: ChapterBrief, max_chars: int = 6000) -> AcceptanceSpec:
+def draft_spec(brief: ChapterBrief, max_chars: int = 6000, min_chars: int = 1000) -> AcceptanceSpec:
     """Create a fresh host contract; no model policy participates in its digest."""
+    min_chars, max_chars = brief.bounds(min_chars, max_chars)
     return AcceptanceSpec(
         required_outputs=("payload",),
         required_checks=({"check_id": "chapter.draft.hard", "mandatory": True,
-                          "chapter": brief.chapter, "min_chars": 1000,
+                          "chapter": brief.chapter, "target_chars": brief.target_chars, "min_chars": min_chars,
                           "max_chars": max_chars},
                          {"check_id": "chapter.draft.soft", "mandatory": False}),
         semantic_criteria=("Respect the confirmed beats, point of view, tone and exclusions; facts must come from source reads.",),
@@ -233,7 +252,10 @@ def hard_check(candidate: CandidateEnvelope, definition: Mapping[str, Any]) -> d
     findings = _required_fields(payload)
     count = _prose_checks(payload, definition, findings)
     _title_checks(payload, definition, findings)
-    return {"passed": not findings, "findings": findings, "text_chars": count}
+    target = definition.get("target_chars")
+    metrics = {"target_chars": target, "deviation_ratio": round((count - target) / target, 6),
+               "min_chars": definition["min_chars"], "max_chars": definition["max_chars"]} if target else {}
+    return {"passed": not findings, "findings": findings, "text_chars": count, **metrics}
 
 
 def _required_fields(payload: Mapping[str, Any]) -> list[str]:

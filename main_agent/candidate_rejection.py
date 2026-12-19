@@ -87,7 +87,7 @@ def _unsettled_rejection(state: SessionState, approval: ApprovalRecord) -> TaskR
     decided = state.approvals.get(approval.approval_id)
     task = state.tasks.get(approval.task_id or '')
     if (decided is None or decided.status != ApprovalStatus.DENIED or task is None
-            or task.status != TaskStatus.VERIFYING
+            or not task.has_candidate
             or task.candidate_digest != decided.identity.subject_digest):
         return None
     return task
